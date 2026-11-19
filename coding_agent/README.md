@@ -44,6 +44,44 @@ may ignore tool schemas or hallucinate arguments more than Claude/GPT would;
 a coder-tuned model in the 7B+ range (e.g. `qwen2.5-coder`, `llama3.1`) tends
 to do noticeably better at this than a generic chat model.
 
+#### Verified with llama.cpp's own server
+
+This was tested end-to-end (write/edit files, run shell commands) with
+llama.cpp's native `llama-server` and `Qwen2.5-Coder-3B-Instruct-GGUF`:
+
+```bash
+git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
+cmake -B llama.cpp/build -S llama.cpp -DCMAKE_BUILD_TYPE=Release
+cmake --build llama.cpp/build --target llama-server -j4
+
+llama.cpp/build/bin/llama-server \
+  --model qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+  --jinja --ctx-size 8192 --host 127.0.0.1 --port 8081
+
+uv run coding-agent --model qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+  --base-url http://127.0.0.1:8081/v1
+```
+
+`--jinja` is required — it tells `llama-server` to render prompts (and parse
+tool calls out of the model's reply) using the chat template embedded in the
+GGUF, rather than treating the model as plain-text chat.
+
+Two real bugs surfaced while verifying this, worth knowing about if a local
+server's tool calls don't seem to actually do anything (the model's JSON
+shows up as plain text in the final answer instead of a tool invocation):
+
+- `llama-cpp-python`'s built-in OpenAI-compatible server
+  (`python -m llama_cpp.server --chat_format chatml-function-calling`) has a
+  bug that mishandles the tool name during parsing, so it never correctly
+  returns a `tool_calls` response — don't use it for this.
+- The very latest llama.cpp (built from `main`) doesn't yet recognize
+  Qwen2.5's `<tool_call>` chat template for tool-call extraction and silently
+  falls back to plain text. Building from an established release tag (this
+  was verified against `b6500`) fixes it. Check what a server actually
+  returns with `curl http://127.0.0.1:PORT/props` — look at
+  `default_generation_settings.params.chat_format`; `"Content-only"` means
+  tool calls won't be parsed no matter what you send it.
+
 Flags:
 
 - `--model` — a pydantic-ai model string, e.g. `anthropic:claude-sonnet-5-5`
