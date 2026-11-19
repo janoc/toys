@@ -20,10 +20,38 @@ uv run coding-agent "list the Python files and summarize what they do"
 uv run coding-agent --model openai:gpt-5 --dir ../some/project
 ```
 
+### Running against a local model
+
+No API key or external network needed — point the agent at a local model
+server instead:
+
+```bash
+# Ollama (https://ollama.com) - defaults to http://localhost:11434
+ollama pull llama3.2
+uv run coding-agent --model ollama:llama3.2
+
+# llama.cpp server / LM Studio / vLLM / text-generation-webui / any other
+# OpenAI-compatible endpoint - pass the bare model name plus its base URL
+uv run coding-agent --model qwen2.5-coder-7b-instruct --base-url http://localhost:8080/v1
+```
+
+`--base-url` is what makes this generic: it's not Ollama-specific, it works
+with anything that speaks the OpenAI chat-completions API. Add `--api-key`
+if your server actually checks one (most local ones don't).
+
+Tool-calling quality varies a lot by local model/size — a small local model
+may ignore tool schemas or hallucinate arguments more than Claude/GPT would;
+a coder-tuned model in the 7B+ range (e.g. `qwen2.5-coder`, `llama3.1`) tends
+to do noticeably better at this than a generic chat model.
+
 Flags:
 
 - `--model` — a pydantic-ai model string, e.g. `anthropic:claude-sonnet-5-5`
-  (default) or `openai:gpt-5`.
+  (default), `openai:gpt-5`, or `ollama:<name>` for a local Ollama model.
+- `--base-url` — base URL of a local OpenAI-compatible server; when set,
+  `--model` is treated as a bare model name served by that endpoint instead
+  of a `provider:model` string.
+- `--api-key` — API key for `--base-url`, if that server requires one.
 - `--dir` — the directory the agent is sandboxed to; all file/shell tools
   are confined to this tree.
 - `--session` — id used to persist/resume conversation history across runs
@@ -39,6 +67,7 @@ Flags:
 coding_agent/
   deps.py         AgentDeps: sandbox root + confirm() hook, injected into every tool call
   tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell
+  models.py       resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
   agent.py        build_agent(model) -> pydantic_ai.Agent wired up with the system prompt + tools
   persistence.py  save/load conversation history (JSON) so sessions can be resumed
   cli.py          argparse entry point: one-shot run or interactive REPL

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pydantic_ai import Agent
+from pydantic_ai.models import KnownModelName, Model
 
 from .deps import AgentDeps
 from .tools import ALL_TOOLS
@@ -27,7 +28,7 @@ assumption and state it rather than refusing to proceed.
 """
 
 
-def build_agent(model: str = DEFAULT_MODEL) -> Agent[AgentDeps, str]:
+def build_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[AgentDeps, str]:
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,

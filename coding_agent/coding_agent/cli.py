@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .agent import DEFAULT_MODEL, build_agent
 from .deps import AgentDeps
+from .models import resolve_model
 from .persistence import list_sessions, load_history, save_history
 
 
@@ -25,7 +26,26 @@ def make_confirm(auto_approve: bool):
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="coding-agent", description=__doc__)
     parser.add_argument("prompt", nargs="?", help="Run a single prompt and exit (omit for a REPL).")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help=f"pydantic-ai model string (default: {DEFAULT_MODEL})")
+    parser.add_argument(
+        "--model",
+        default=DEFAULT_MODEL,
+        help=(
+            f"pydantic-ai model string (default: {DEFAULT_MODEL}). For a local model via Ollama, "
+            "use 'ollama:<name>' (e.g. ollama:llama3.2); for any other local OpenAI-compatible "
+            "server (llama.cpp, LM Studio, vLLM, ...), pass the bare model name together with --base-url."
+        ),
+    )
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Base URL of a local OpenAI-compatible server (e.g. http://localhost:8080/v1). "
+        "When set, --model is treated as a plain model name served by that endpoint.",
+    )
+    parser.add_argument(
+        "--api-key",
+        default=None,
+        help="API key for --base-url, if the local server requires one (most don't).",
+    )
     parser.add_argument("--dir", default=".", help="Working directory the agent is sandboxed to (default: cwd)")
     parser.add_argument("--session", default="default", help="Session id to persist/resume conversation history")
     parser.add_argument("--new", action="store_true", help="Start a fresh conversation, discarding any saved session history")
@@ -47,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: --dir '{args.dir}' is not a directory", file=sys.stderr)
         return 1
 
-    agent = build_agent(args.model)
+    agent = build_agent(resolve_model(args.model, args.base_url, args.api_key))
     deps = AgentDeps(working_dir=working_dir, confirm=make_confirm(args.yes))
     history = [] if args.new else load_history(args.session)
 
@@ -56,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         save_history(args.session, history)
         return 0
 
-    print(f"coding-agent | model={args.model} dir={working_dir} session={args.session}")
+    model_label = f"{args.model} @ {args.base_url}" if args.base_url else args.model
+    print(f"coding-agent | model={model_label} dir={working_dir} session={args.session}")
     print("Type 'exit' or Ctrl-D to quit.\n")
     while True:
         try:
