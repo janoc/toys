@@ -1,0 +1,113 @@
+from __future__ import annotations
+
+import pytest
+from pydantic_ai import ModelRetry
+
+from coding_agent import tools
+
+
+def test_write_then_read_round_trip(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "greeting.txt", "hello world")
+    assert (tmp_path / "greeting.txt").read_text() == "hello world"
+    assert tools.read_file(ctx, "greeting.txt") == "1\thello world"
+
+
+def test_write_file_creates_parent_dirs(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "nested/dir/file.txt", "x")
+    assert (tmp_path / "nested" / "dir" / "file.txt").read_text() == "x"
+
+
+def test_read_file_missing_raises_retry(make_ctx):
+    ctx = make_ctx()
+    with pytest.raises(ModelRetry):
+        tools.read_file(ctx, "nope.txt")
+
+
+def test_read_file_offset_and_limit(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "\n".join(f"line{i}" for i in range(1, 6)))
+    out = tools.read_file(ctx, "f.txt", offset=2, limit=2)
+    assert out == "2\tline2\n3\tline3"
+
+
+def test_edit_file_exact_replace(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo bar foo")
+    tools.edit_file(ctx, "f.txt", "bar", "baz")
+    assert (tmp_path / "f.txt").read_text() == "foo baz foo"
+
+
+def test_edit_file_ambiguous_without_replace_all_raises(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo foo")
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "f.txt", "foo", "bar")
+
+
+def test_edit_file_replace_all(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo foo foo")
+    tools.edit_file(ctx, "f.txt", "foo", "bar", replace_all=True)
+    assert (tmp_path / "f.txt").read_text() == "bar bar bar"
+
+
+def test_edit_file_not_found_string_raises(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo")
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "f.txt", "missing", "x")
+
+
+def test_write_declined_raises_retry(make_ctx):
+    ctx = make_ctx(confirm=lambda action, detail: False)
+    with pytest.raises(ModelRetry):
+        tools.write_file(ctx, "f.txt", "x")
+
+
+def test_list_dir(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.txt", "")
+    (tmp_path / "sub").mkdir()
+    out = tools.list_dir(ctx, ".")
+    assert "f  a.txt" in out
+    assert "d  sub" in out
+
+
+def test_search_files_finds_match(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.py", "def foo():\n    return 42\n")
+    tools.write_file(ctx, "b.py", "x = 1\n")
+    out = tools.search_files(ctx, r"def foo")
+    assert "a.py:1:def foo():" in out
+    assert "b.py" not in out
+
+
+def test_search_files_no_matches(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.py", "x = 1\n")
+    assert tools.search_files(ctx, "nope") == "(no matches)"
+
+
+def test_run_shell_captures_stdout_and_exit_code(make_ctx):
+    ctx = make_ctx()
+    out = tools.run_shell(ctx, "echo hi")
+    assert "hi" in out
+    assert "[exit code: 0]" in out
+
+
+def test_run_shell_declined_raises_retry(make_ctx):
+    ctx = make_ctx(confirm=lambda action, detail: False)
+    with pytest.raises(ModelRetry):
+        tools.run_shell(ctx, "echo hi")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../escape.txt", "../../etc/passwd", "a/../../escape.txt"],
+)
+def test_path_escape_is_blocked(make_ctx, path):
+    ctx = make_ctx()
+    with pytest.raises(ValueError):
+        tools.read_file(ctx, path)
