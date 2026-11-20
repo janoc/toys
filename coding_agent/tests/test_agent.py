@@ -62,6 +62,24 @@ def test_agent_respects_declined_confirmation(tmp_path):
     assert result.output == "Okay, I won't write the file."
 
 
+def test_agent_recovers_from_sandbox_escape_attempt(tmp_path):
+    """A path-traversal tool call must surface as a recoverable ModelRetry
+    the model can react to, not crash the whole run (regression: resolve()
+    used to raise a bare ValueError that propagated out of run_sync)."""
+    steps = [
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="read_file", args={"path": "../escape.txt"})]
+        ),
+        ModelResponse(parts=[TextPart(content="I can't read outside the working directory.")]),
+    ]
+    agent = build_agent(model=scripted_model(steps))
+    deps = AgentDeps(working_dir=tmp_path)
+
+    result = agent.run_sync("read ../escape.txt", deps=deps)
+
+    assert result.output == "I can't read outside the working directory."
+
+
 def test_agent_conversation_can_be_resumed_from_history(tmp_path):
     first_steps = [ModelResponse(parts=[TextPart(content="Sure, what file?")])]
     agent = build_agent(model=scripted_model(first_steps))

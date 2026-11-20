@@ -5,7 +5,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Protocol
+from typing import Protocol
+
+from pydantic_ai import ModelRetry
 
 
 class Confirm(Protocol):
@@ -28,9 +30,20 @@ class AgentDeps:
     def resolve(self, path: str) -> Path:
         """Resolve a tool-supplied path against working_dir, refusing escapes."""
         candidate = (self.working_dir / path).resolve()
-        root = self.working_dir.resolve()
-        if candidate != root and root not in candidate.parents:
-            raise ValueError(
-                f"Path '{path}' resolves outside the sandboxed working directory {root}"
+        if not self.contains(candidate):
+            raise ModelRetry(
+                f"Path '{path}' resolves outside the sandboxed working directory "
+                f"{self.working_dir.resolve()}"
             )
         return candidate
+
+    def contains(self, candidate: Path) -> bool:
+        """Whether an already-resolved absolute path is working_dir or inside it.
+
+        Use this to filter paths that weren't produced by `resolve()` itself --
+        e.g. glob() results, which can carry unresolved '..' segments that a
+        naive prefix/relative_to check would miss.
+        """
+        root = self.working_dir.resolve()
+        resolved = candidate.resolve()
+        return resolved == root or root in resolved.parents

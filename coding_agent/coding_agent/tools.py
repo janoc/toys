@@ -159,8 +159,12 @@ def search_files(
         raise ModelRetry(f"Invalid regular expression: {exc}") from exc
 
     matches: list[str] = []
-    for file_path in sorted(root.glob(glob)):
-        if not file_path.is_file():
+    for candidate in sorted(root.glob(glob)):
+        # glob() results can carry unresolved '..' segments (e.g. a glob of
+        # "../*"), which would otherwise let the pattern escape the sandbox
+        # that `root = ctx.deps.resolve(path)` just enforced on `path` itself.
+        file_path = candidate.resolve()
+        if not ctx.deps.contains(file_path) or not file_path.is_file():
             continue
         try:
             text = file_path.read_text(errors="replace")

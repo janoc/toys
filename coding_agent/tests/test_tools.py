@@ -106,6 +106,17 @@ def test_search_files_no_matches(make_ctx):
     assert tools.search_files(ctx, "nope") == "(no matches)"
 
 
+def test_search_files_glob_cannot_escape_sandbox(make_ctx, tmp_path):
+    ctx = make_ctx()
+    outside = tmp_path.parent / f"{tmp_path.name}-outside-secret.txt"
+    outside.write_text("TOP_SECRET_VALUE")
+    try:
+        out = tools.search_files(ctx, "TOP_SECRET_VALUE", path=".", glob="../*")
+        assert out == "(no matches)"
+    finally:
+        outside.unlink()
+
+
 def test_run_shell_captures_stdout_and_exit_code(make_ctx):
     ctx = make_ctx()
     out = tools.run_shell(ctx, "echo hi")
@@ -191,5 +202,5 @@ def test_run_shell_no_sandbox_flag_skips_sandboxing_without_warning(make_ctx):
 )
 def test_path_escape_is_blocked(make_ctx, path):
     ctx = make_ctx()
-    with pytest.raises(ValueError):
+    with pytest.raises(ModelRetry):
         tools.read_file(ctx, path)
