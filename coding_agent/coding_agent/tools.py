@@ -1,8 +1,15 @@
 """Filesystem, search and shell tools the agent can call.
 
-Every tool is sandboxed to ``ctx.deps.working_dir`` (see deps.py) and every
-tool that changes state or runs a command goes through ``ctx.deps.confirm``
-first, so a human (or test) can approve/deny it.
+The file tools (read_file, write_file, edit_file, list_dir, search_files) are
+sandboxed to ``ctx.deps.working_dir`` (see deps.py): they refuse any path that
+resolves outside it. run_shell is NOT sandboxed the same way -- it only runs
+with that directory as the subprocess's cwd, so a command can still read,
+write or execute anything outside the working directory via absolute paths,
+``cd``, etc. The per-call confirmation is the actual safety boundary for
+run_shell; a human (or test) must read the command text and approve it.
+
+Every tool that changes state or runs a command goes through
+``ctx.deps.confirm`` first, so a human (or test) can approve/deny it.
 """
 
 from __future__ import annotations
@@ -58,6 +65,8 @@ def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
         content: Full text content to write.
     """
     target = ctx.deps.resolve(path)
+    if target.is_dir():
+        raise ModelRetry(f"'{path}' is a directory, not a file")
     if not ctx.deps.confirm("write_file", f"write {len(content)} chars to {path}"):
         raise ModelRetry(f"User declined permission to write '{path}'.")
 
@@ -85,6 +94,8 @@ def edit_file(
     target = ctx.deps.resolve(path)
     if not target.exists():
         raise ModelRetry(f"No such file: {path}")
+    if target.is_dir():
+        raise ModelRetry(f"'{path}' is a directory, not a file")
 
     text = target.read_text()
     count = text.count(old_string)
@@ -165,7 +176,11 @@ def search_files(
 def run_shell(
     ctx: RunContext[AgentDeps], command: str, timeout: int = DEFAULT_SHELL_TIMEOUT
 ) -> str:
-    """Run a shell command in the working directory and return its output.
+    """Run a shell command with the working directory as its cwd, and return its output.
+
+    Unlike the file tools, this does not prevent the command from touching
+    paths outside the working directory (e.g. via absolute paths or ``cd``);
+    the user's approval of the command text is the actual safety check.
 
     Args:
         command: Shell command to execute.

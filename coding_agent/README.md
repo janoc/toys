@@ -90,8 +90,13 @@ Flags:
   `--model` is treated as a bare model name served by that endpoint instead
   of a `provider:model` string.
 - `--api-key` — API key for `--base-url`, if that server requires one.
-- `--dir` — the directory the agent is sandboxed to; all file/shell tools
-  are confined to this tree.
+- `--dir` — the directory the agent is sandboxed to. The file tools
+  (`read_file`, `write_file`, `edit_file`, `list_dir`, `search_files`) refuse
+  any path that resolves outside this tree. `run_shell` only runs *with*
+  this directory as its cwd — the command text itself isn't restricted, so
+  it can still touch paths outside the tree (e.g. via absolute paths or
+  `cd`). Approving a shell command is the real safety check there, not the
+  sandbox.
 - `--session` — id used to persist/resume conversation history across runs
   (stored under `~/.coding_agent/sessions/`). Defaults to `"default"`.
 - `--new` — ignore saved history and start a fresh conversation.

@@ -19,6 +19,13 @@ def test_write_file_creates_parent_dirs(make_ctx, tmp_path):
     assert (tmp_path / "nested" / "dir" / "file.txt").read_text() == "x"
 
 
+def test_write_file_on_existing_directory_raises_retry(make_ctx, tmp_path):
+    ctx = make_ctx()
+    (tmp_path / "adir").mkdir()
+    with pytest.raises(ModelRetry):
+        tools.write_file(ctx, "adir", "hi")
+
+
 def test_read_file_missing_raises_retry(make_ctx):
     ctx = make_ctx()
     with pytest.raises(ModelRetry):
@@ -58,6 +65,13 @@ def test_edit_file_not_found_string_raises(make_ctx):
     tools.write_file(ctx, "f.txt", "foo")
     with pytest.raises(ModelRetry):
         tools.edit_file(ctx, "f.txt", "missing", "x")
+
+
+def test_edit_file_on_existing_directory_raises_retry(make_ctx, tmp_path):
+    ctx = make_ctx()
+    (tmp_path / "adir").mkdir()
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "adir", "x", "y")
 
 
 def test_write_declined_raises_retry(make_ctx):
@@ -101,6 +115,20 @@ def test_run_shell_declined_raises_retry(make_ctx):
     ctx = make_ctx(confirm=lambda action, detail: False)
     with pytest.raises(ModelRetry):
         tools.run_shell(ctx, "echo hi")
+
+
+def test_run_shell_is_not_path_sandboxed(make_ctx, tmp_path, tmp_path_factory):
+    """run_shell only sets cwd; the command itself can still reach outside
+    the working directory (e.g. via an absolute path). This is documented
+    behavior, not a bug -- the user's approval of the command text is the
+    actual safety check. See tools.py's and run_shell's own docstrings."""
+    ctx = make_ctx()
+    outside_dir = tmp_path_factory.mktemp("outside")
+    (outside_dir / "secret.txt").write_text("outside content")
+
+    out = tools.run_shell(ctx, f"cat {outside_dir / 'secret.txt'}")
+
+    assert "outside content" in out
 
 
 @pytest.mark.parametrize(
