@@ -92,11 +92,13 @@ Flags:
 - `--api-key` — API key for `--base-url`, if that server requires one.
 - `--dir` — the directory the agent is sandboxed to. The file tools
   (`read_file`, `write_file`, `edit_file`, `list_dir`, `search_files`) refuse
-  any path that resolves outside this tree. `run_shell` only runs *with*
-  this directory as its cwd — the command text itself isn't restricted, so
-  it can still touch paths outside the tree (e.g. via absolute paths or
-  `cd`). Approving a shell command is the real safety check there, not the
-  sandbox.
+  any path that resolves outside this tree. `run_shell` is sandboxed too,
+  via an actual OS mechanism when one is available on the host — see
+  **Shell sandboxing** below — not just by path-string checking.
+- `--no-sandbox` — don't OS-sandbox `run_shell` (the file tools are always
+  confined to `--dir` regardless of this flag). Useful if the sandbox tool
+  misbehaves in your environment, or you deliberately need a command to
+  reach outside the working directory.
 - `--session` — id used to persist/resume conversation history across runs
   (stored under `~/.coding_agent/sessions/`). Defaults to `"default"`.
 - `--new` — ignore saved history and start a fresh conversation.
@@ -104,12 +106,50 @@ Flags:
   each is confirmed interactively).
 - `--list-sessions` — print saved session ids and exit.
 
+## Shell sandboxing
+
+`run_shell` confines the command's *writes* to `--dir` using a real OS
+mechanism, not a string check on the command text:
+
+- **Linux**: [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`)
+  — a mount namespace where the whole filesystem is mounted read-only except
+  the working directory. `apt install bubblewrap` / `dnf install bubblewrap`
+  / etc. if it's not already on your system.
+- **macOS**: `sandbox-exec` (Seatbelt), built in. This path is implemented
+  from documented Seatbelt syntax but — unlike the Linux path, which has
+  tests exercising it — hasn't been run against a real macOS sandbox-exec
+  during this project's development, so treat it as best-effort.
+- **Neither available**: the command runs unsandboxed, and its output is
+  prefixed with a `[warning: ...]` line saying so. The agent is told to take
+  that warning seriously, but nothing stops a command from reaching outside
+  the working directory in that case.
+
+What this does *not* do: restrict reads (most commands need to read system
+libraries/binaries to run at all) or restrict network access. A command can
+still read secrets elsewhere on disk or exfiltrate data over the network; it
+just can't write/delete/overwrite anything outside `--dir`. Because the
+sandbox also gives the command a private, empty `/tmp` (so it can scratch-write
+without touching the host's shared `/tmp`), a path under `/tmp` other than
+the working directory is invisible inside the sandbox too, not merely
+read-only — worth knowing if `--dir` itself happens to live under `/tmp`.
+
+Because this is enforced by the kernel's mount namespace rather than by
+inspecting the command string, it isn't defeated by `cd ..`, absolute paths,
+or a symlink inside the working directory that points elsewhere — unlike the
+Python-level path checks the file tools use (see `deps.py`), which a
+symlink could in principle confuse.
+
+The user's per-command approval (unless `--yes`) is still the primary
+safety check — the sandbox is a second, independent layer, not a
+replacement for reviewing what a command does before approving it.
+
 ## Architecture
 
 ```
 coding_agent/
   deps.py         AgentDeps: sandbox root + confirm() hook, injected into every tool call
   tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell
+  sandbox.py      wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
   models.py       resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
   agent.py        build_agent(model) -> pydantic_ai.Agent wired up with the system prompt + tools
   persistence.py  save/load conversation history (JSON) so sessions can be resumed
@@ -132,8 +172,11 @@ sees and can react to (e.g. explain why it couldn't proceed).
 uv run pytest
 ```
 
-Tests run fully offline: `tests/test_tools.py` exercises the tools
-directly against a throwaway `RunContext`, and `tests/test_agent.py` drives
-the real `Agent` loop with pydantic-ai's `FunctionModel` — a scripted fake
+Tests run fully offline (no network, no API key, no container runtime):
+`tests/test_tools.py` exercises the tools directly against a throwaway
+`RunContext` — including the sandbox tests, which run real `bwrap`/
+`sandbox-exec` subprocesses and are skipped automatically on a host with
+neither — and `tests/test_agent.py` drives the real `Agent` loop with
+pydantic-ai's `FunctionModel` — a scripted fake
 model — so the agentic loop (tool dispatch, confirmation, history resumption)
 is verified without any network call or API key.

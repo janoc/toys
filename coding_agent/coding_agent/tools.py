@@ -2,11 +2,15 @@
 
 The file tools (read_file, write_file, edit_file, list_dir, search_files) are
 sandboxed to ``ctx.deps.working_dir`` (see deps.py): they refuse any path that
-resolves outside it. run_shell is NOT sandboxed the same way -- it only runs
-with that directory as the subprocess's cwd, so a command can still read,
-write or execute anything outside the working directory via absolute paths,
-``cd``, etc. The per-call confirmation is the actual safety boundary for
-run_shell; a human (or test) must read the command text and approve it.
+resolves outside it. run_shell is sandboxed differently: when an OS sandbox
+tool is available (bubblewrap on Linux, sandbox-exec on macOS; see
+sandbox.py) it runs the command inside that sandbox, which blocks *writes*
+outside working_dir at the kernel/OS level -- immune to the `cd`/absolute-path/
+symlink tricks that would defeat a plain path check. It does not restrict
+reads or network access, and if no sandbox tool is available on the host it
+falls back to unsandboxed execution with a warning in the tool's output.
+Either way, the per-call confirmation is still required and still matters --
+a human (or test) must read the command text and approve it.
 
 Every tool that changes state or runs a command goes through
 ``ctx.deps.confirm`` first, so a human (or test) can approve/deny it.
@@ -19,6 +23,7 @@ import subprocess
 
 from pydantic_ai import ModelRetry, RunContext
 
+from . import sandbox
 from .deps import AgentDeps
 
 MAX_OUTPUT_CHARS = 20_000
@@ -178,9 +183,11 @@ def run_shell(
 ) -> str:
     """Run a shell command with the working directory as its cwd, and return its output.
 
-    Unlike the file tools, this does not prevent the command from touching
-    paths outside the working directory (e.g. via absolute paths or ``cd``);
-    the user's approval of the command text is the actual safety check.
+    When an OS sandbox tool is available (bubblewrap on Linux, sandbox-exec
+    on macOS), writes outside the working directory are blocked at the OS
+    level regardless of absolute paths, ``cd``, or symlinks. Reads and
+    network access are not restricted. If no sandbox tool is available, the
+    command runs unsandboxed and the output says so.
 
     Args:
         command: Shell command to execute.
@@ -189,10 +196,24 @@ def run_shell(
     if not ctx.deps.confirm("run_shell", command):
         raise ModelRetry("User declined permission to run this command.")
 
+    warning = None
+    argv: list[str] | str = command
+    shell = True
+    if ctx.deps.sandbox:
+        sandboxed_argv = sandbox.wrap_command(command, ctx.deps.working_dir)
+        if sandboxed_argv is not None:
+            argv, shell = sandboxed_argv, False
+        else:
+            warning = (
+                "[warning: no sandbox tool available on this host (install bubblewrap on "
+                "Linux, or run on macOS for sandbox-exec) -- this command ran without "
+                "filesystem isolation]\n"
+            )
+
     try:
         result = subprocess.run(
-            command,
-            shell=True,
+            argv,
+            shell=shell,
             cwd=ctx.deps.working_dir,
             capture_output=True,
             text=True,
@@ -205,6 +226,8 @@ def run_shell(
     if result.stderr:
         output += ("\n" if output else "") + "[stderr]\n" + result.stderr
     output += f"\n[exit code: {result.returncode}]"
+    if warning:
+        output = warning + output
     return _truncate(output)
 
 

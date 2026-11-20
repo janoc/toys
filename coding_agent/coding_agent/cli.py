@@ -47,6 +47,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="API key for --base-url, if the local server requires one (most don't).",
     )
     parser.add_argument("--dir", default=".", help="Working directory the agent is sandboxed to (default: cwd)")
+    parser.add_argument(
+        "--no-sandbox",
+        action="store_true",
+        help="Don't OS-sandbox run_shell (bubblewrap/sandbox-exec). The file tools are "
+        "always confined to --dir regardless of this flag.",
+    )
     parser.add_argument("--session", default="default", help="Session id to persist/resume conversation history")
     parser.add_argument("--new", action="store_true", help="Start a fresh conversation, discarding any saved session history")
     parser.add_argument("--yes", action="store_true", help="Auto-approve file writes/edits and shell commands")
@@ -68,7 +74,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     agent = build_agent(resolve_model(args.model, args.base_url, args.api_key))
-    deps = AgentDeps(working_dir=working_dir, confirm=make_confirm(args.yes))
+    deps = AgentDeps(
+        working_dir=working_dir, confirm=make_confirm(args.yes), sandbox=not args.no_sandbox
+    )
     history = [] if args.new else load_history(args.session)
 
     if args.prompt:

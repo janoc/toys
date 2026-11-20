@@ -12,8 +12,11 @@ from coding_agent.deps import AgentDeps
 def make_ctx(tmp_path):
     """Build a RunContext[AgentDeps] sandboxed to a fresh tmp_path, for unit-testing tools directly."""
 
-    def _make(confirm=None):
-        deps = AgentDeps(working_dir=tmp_path, **({"confirm": confirm} if confirm else {}))
+    def _make(confirm=None, sandbox=True):
+        kwargs = {"sandbox": sandbox}
+        if confirm:
+            kwargs["confirm"] = confirm
+        deps = AgentDeps(working_dir=tmp_path, **kwargs)
         return RunContext(deps=deps, model=TestModel(), usage=RunUsage())
 
     return _make

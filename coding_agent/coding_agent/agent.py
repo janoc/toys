@@ -17,13 +17,15 @@ searching the codebase, and running shell commands.
 
 The file tools (read_file, write_file, edit_file, list_dir, search_files) \
 are sandboxed to a single working directory; you cannot access anything \
-outside it through them. run_shell is different: it only runs with that \
-directory as its cwd, so a shell command can still reach outside it via \
-absolute paths, `cd`, etc. -- don't rely on run_shell being sandboxed, and \
-don't use it to route around the file tools' sandboxing. Writing files, \
-editing files and running shell commands require the user's approval, so a \
-request may be declined -- if that happens, explain what you wanted to do \
-and why, and suggest alternatives rather than retrying the same action.
+outside it through them. run_shell commands are sandboxed too when the \
+host has a sandbox tool available (bubblewrap on Linux, sandbox-exec on \
+macOS): writes outside the working directory are blocked even via absolute \
+paths or `cd`, though reads and network access are not restricted. If no \
+sandbox tool is available, run_shell says so in its output and runs \
+unsandboxed -- treat that warning seriously. Writing files, editing files \
+and running shell commands require the user's approval, so a request may \
+be declined -- if that happens, explain what you wanted to do and why, and \
+suggest alternatives rather than retrying the same action.
 
 Prefer small, targeted edits (edit_file) over rewriting whole files \
 (write_file). Before editing a file you have not yet seen in this \

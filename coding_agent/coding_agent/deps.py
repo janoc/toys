@@ -20,6 +20,10 @@ def always_approve(action: str, detail: str) -> bool:
 class AgentDeps:
     working_dir: Path
     confirm: Confirm = always_approve
+    sandbox: bool = True
+    """Whether run_shell should use an OS-level sandbox (see sandbox.py) to
+    confine command *writes* to working_dir. Has no effect on the other
+    tools, which are always confined to working_dir via resolve() below."""
 
     def resolve(self, path: str) -> Path:
         """Resolve a tool-supplied path against working_dir, refusing escapes."""

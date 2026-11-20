@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic_ai import ModelRetry
 
-from coding_agent import tools
+from coding_agent import sandbox, tools
 
 
 def test_write_then_read_round_trip(make_ctx, tmp_path):
@@ -117,18 +119,70 @@ def test_run_shell_declined_raises_retry(make_ctx):
         tools.run_shell(ctx, "echo hi")
 
 
-def test_run_shell_is_not_path_sandboxed(make_ctx, tmp_path, tmp_path_factory):
-    """run_shell only sets cwd; the command itself can still reach outside
-    the working directory (e.g. via an absolute path). This is documented
-    behavior, not a bug -- the user's approval of the command text is the
-    actual safety check. See tools.py's and run_shell's own docstrings."""
-    ctx = make_ctx()
+requires_shell_sandbox = pytest.mark.skipif(
+    sandbox.wrap_command("true", Path(".")) is None,
+    reason="no sandbox tool (bubblewrap/sandbox-exec) available on this host",
+)
+
+
+@requires_shell_sandbox
+def test_run_shell_blocks_writes_outside_sandbox(make_ctx, tmp_path_factory):
     outside_dir = tmp_path_factory.mktemp("outside")
-    (outside_dir / "secret.txt").write_text("outside content")
+    ctx = make_ctx()
 
-    out = tools.run_shell(ctx, f"cat {outside_dir / 'secret.txt'}")
+    out = tools.run_shell(ctx, f"echo bad > {outside_dir / 'escaped.txt'}")
 
-    assert "outside content" in out
+    assert not (outside_dir / "escaped.txt").exists()
+    assert "[exit code: 0]" not in out
+
+
+@requires_shell_sandbox
+def test_run_shell_allows_writes_inside_sandbox(make_ctx, tmp_path):
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, "echo hi > written.txt")
+
+    assert "[exit code: 0]" in out
+    assert (tmp_path / "written.txt").read_text().strip() == "hi"
+
+
+@requires_shell_sandbox
+def test_run_shell_still_allows_reads_outside_sandbox(make_ctx):
+    """The sandbox only blocks writes outside working_dir, not reads -- this
+    is documented (not silently assumed) behavior. See tools.py/run_shell's
+    docstrings and the README.
+
+    Deliberately reads a file outside /tmp: the sandbox gives the command a
+    private, empty /tmp (standard bubblewrap practice, so it can scratch-write
+    without touching the host's shared /tmp), which would make a file placed
+    under /tmp by e.g. tmp_path_factory invisible too, not just unwritable --
+    that's a real but separate property from "reads outside working_dir work"."""
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, f"cat {readme}")
+
+    assert "# coding-agent" in out
+
+
+def test_run_shell_falls_back_unsandboxed_with_warning(make_ctx, monkeypatch):
+    monkeypatch.setattr(sandbox, "wrap_command", lambda command, working_dir: None)
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, "echo hi")
+
+    assert "warning" in out.lower()
+    assert "hi" in out
+    assert "[exit code: 0]" in out
+
+
+def test_run_shell_no_sandbox_flag_skips_sandboxing_without_warning(make_ctx):
+    ctx = make_ctx(sandbox=False)
+
+    out = tools.run_shell(ctx, "echo hi")
+
+    assert "warning" not in out.lower()
+    assert "hi" in out
 
 
 @pytest.mark.parametrize(
