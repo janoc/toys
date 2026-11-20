@@ -1,0 +1,103 @@
+"""End-to-end agent-loop tests using pydantic-ai's FunctionModel: a scripted
+fake model lets us exercise build_agent()/tool-dispatch without any network
+call or API key."""
+
+from __future__ import annotations
+
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+
+from coding_agent.agent import build_agent
+from coding_agent.deps import AgentDeps
+
+
+def scripted_model(steps):
+    """Returns a FunctionModel that yields `steps` in order, one per model call."""
+    from pydantic_ai.models.function import FunctionModel
+
+    it = iter(steps)
+
+    def fn(messages, info):
+        return next(it)
+
+    return FunctionModel(fn)
+
+
+def test_agent_writes_then_reads_a_file(tmp_path):
+    steps = [
+        ModelResponse(
+            parts=[
+                ToolCallPart(
+                    tool_name="write_file",
+                    args={"path": "hello.txt", "content": "hi there"},
+                )
+            ]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="read_file", args={"path": "hello.txt"})]
+        ),
+        ModelResponse(parts=[TextPart(content="Done: wrote and re-read hello.txt")]),
+    ]
+    agent = build_agent(model=scripted_model(steps))
+    deps = AgentDeps(working_dir=tmp_path)
+
+    result = agent.run_sync("create hello.txt", deps=deps)
+
+    assert (tmp_path / "hello.txt").read_text() == "hi there"
+    assert result.output == "Done: wrote and re-read hello.txt"
+
+
+def test_agent_respects_declined_confirmation(tmp_path):
+    steps = [
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="write_file", args={"path": "x.txt", "content": "x"})]
+        ),
+        ModelResponse(parts=[TextPart(content="Okay, I won't write the file.")]),
+    ]
+    agent = build_agent(model=scripted_model(steps))
+    deps = AgentDeps(working_dir=tmp_path, confirm=lambda action, detail: False)
+
+    result = agent.run_sync("create x.txt", deps=deps)
+
+    assert not (tmp_path / "x.txt").exists()
+    assert result.output == "Okay, I won't write the file."
+
+
+def test_agent_recovers_from_sandbox_escape_attempt(tmp_path):
+    """A path-traversal tool call must surface as a recoverable ModelRetry
+    the model can react to, not crash the whole run (regression: resolve()
+    used to raise a bare ValueError that propagated out of run_sync)."""
+    steps = [
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="read_file", args={"path": "../escape.txt"})]
+        ),
+        ModelResponse(parts=[TextPart(content="I can't read outside the working directory.")]),
+    ]
+    agent = build_agent(model=scripted_model(steps))
+    deps = AgentDeps(working_dir=tmp_path)
+
+    result = agent.run_sync("read ../escape.txt", deps=deps)
+
+    assert result.output == "I can't read outside the working directory."
+
+
+def test_agent_conversation_can_be_resumed_from_history(tmp_path):
+    first_steps = [ModelResponse(parts=[TextPart(content="Sure, what file?")])]
+    agent = build_agent(model=scripted_model(first_steps))
+    deps = AgentDeps(working_dir=tmp_path)
+
+    first = agent.run_sync("I want to edit a file", deps=deps)
+    history = first.all_messages()
+    assert len(history) == 2  # request + response
+
+    second_steps = [
+        ModelResponse(
+            parts=[ToolCallPart(tool_name="write_file", args={"path": "note.txt", "content": "ok"})]
+        ),
+        ModelResponse(parts=[TextPart(content="Wrote note.txt")]),
+    ]
+    agent2 = build_agent(model=scripted_model(second_steps))
+    second = agent2.run_sync("note.txt please", deps=deps, message_history=history)
+
+    assert (tmp_path / "note.txt").read_text() == "ok"
+    # the resumed run's history includes the earlier turn plus the new one
+    assert len(second.all_messages()) > len(history)

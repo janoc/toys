@@ -1,0 +1,206 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from pydantic_ai import ModelRetry
+
+from coding_agent import sandbox, tools
+
+
+def test_write_then_read_round_trip(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "greeting.txt", "hello world")
+    assert (tmp_path / "greeting.txt").read_text() == "hello world"
+    assert tools.read_file(ctx, "greeting.txt") == "1\thello world"
+
+
+def test_write_file_creates_parent_dirs(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "nested/dir/file.txt", "x")
+    assert (tmp_path / "nested" / "dir" / "file.txt").read_text() == "x"
+
+
+def test_write_file_on_existing_directory_raises_retry(make_ctx, tmp_path):
+    ctx = make_ctx()
+    (tmp_path / "adir").mkdir()
+    with pytest.raises(ModelRetry):
+        tools.write_file(ctx, "adir", "hi")
+
+
+def test_read_file_missing_raises_retry(make_ctx):
+    ctx = make_ctx()
+    with pytest.raises(ModelRetry):
+        tools.read_file(ctx, "nope.txt")
+
+
+def test_read_file_offset_and_limit(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "\n".join(f"line{i}" for i in range(1, 6)))
+    out = tools.read_file(ctx, "f.txt", offset=2, limit=2)
+    assert out == "2\tline2\n3\tline3"
+
+
+def test_edit_file_exact_replace(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo bar foo")
+    tools.edit_file(ctx, "f.txt", "bar", "baz")
+    assert (tmp_path / "f.txt").read_text() == "foo baz foo"
+
+
+def test_edit_file_ambiguous_without_replace_all_raises(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo foo")
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "f.txt", "foo", "bar")
+
+
+def test_edit_file_replace_all(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo foo foo")
+    tools.edit_file(ctx, "f.txt", "foo", "bar", replace_all=True)
+    assert (tmp_path / "f.txt").read_text() == "bar bar bar"
+
+
+def test_edit_file_not_found_string_raises(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "f.txt", "foo")
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "f.txt", "missing", "x")
+
+
+def test_edit_file_on_existing_directory_raises_retry(make_ctx, tmp_path):
+    ctx = make_ctx()
+    (tmp_path / "adir").mkdir()
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "adir", "x", "y")
+
+
+def test_write_declined_raises_retry(make_ctx):
+    ctx = make_ctx(confirm=lambda action, detail: False)
+    with pytest.raises(ModelRetry):
+        tools.write_file(ctx, "f.txt", "x")
+
+
+def test_list_dir(make_ctx, tmp_path):
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.txt", "")
+    (tmp_path / "sub").mkdir()
+    out = tools.list_dir(ctx, ".")
+    assert "f  a.txt" in out
+    assert "d  sub" in out
+
+
+def test_search_files_finds_match(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.py", "def foo():\n    return 42\n")
+    tools.write_file(ctx, "b.py", "x = 1\n")
+    out = tools.search_files(ctx, r"def foo")
+    assert "a.py:1:def foo():" in out
+    assert "b.py" not in out
+
+
+def test_search_files_no_matches(make_ctx):
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.py", "x = 1\n")
+    assert tools.search_files(ctx, "nope") == "(no matches)"
+
+
+def test_search_files_glob_cannot_escape_sandbox(make_ctx, tmp_path):
+    ctx = make_ctx()
+    outside = tmp_path.parent / f"{tmp_path.name}-outside-secret.txt"
+    outside.write_text("TOP_SECRET_VALUE")
+    try:
+        out = tools.search_files(ctx, "TOP_SECRET_VALUE", path=".", glob="../*")
+        assert out == "(no matches)"
+    finally:
+        outside.unlink()
+
+
+def test_run_shell_captures_stdout_and_exit_code(make_ctx):
+    ctx = make_ctx()
+    out = tools.run_shell(ctx, "echo hi")
+    assert "hi" in out
+    assert "[exit code: 0]" in out
+
+
+def test_run_shell_declined_raises_retry(make_ctx):
+    ctx = make_ctx(confirm=lambda action, detail: False)
+    with pytest.raises(ModelRetry):
+        tools.run_shell(ctx, "echo hi")
+
+
+requires_shell_sandbox = pytest.mark.skipif(
+    sandbox.wrap_command("true", Path(".")) is None,
+    reason="no sandbox tool (bubblewrap/sandbox-exec) available on this host",
+)
+
+
+@requires_shell_sandbox
+def test_run_shell_blocks_writes_outside_sandbox(make_ctx, tmp_path_factory):
+    outside_dir = tmp_path_factory.mktemp("outside")
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, f"echo bad > {outside_dir / 'escaped.txt'}")
+
+    assert not (outside_dir / "escaped.txt").exists()
+    assert "[exit code: 0]" not in out
+
+
+@requires_shell_sandbox
+def test_run_shell_allows_writes_inside_sandbox(make_ctx, tmp_path):
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, "echo hi > written.txt")
+
+    assert "[exit code: 0]" in out
+    assert (tmp_path / "written.txt").read_text().strip() == "hi"
+
+
+@requires_shell_sandbox
+def test_run_shell_still_allows_reads_outside_sandbox(make_ctx):
+    """The sandbox only blocks writes outside working_dir, not reads -- this
+    is documented (not silently assumed) behavior. See tools.py/run_shell's
+    docstrings and the README.
+
+    Deliberately reads a file outside /tmp: the sandbox gives the command a
+    private, empty /tmp (standard bubblewrap practice, so it can scratch-write
+    without touching the host's shared /tmp), which would make a file placed
+    under /tmp by e.g. tmp_path_factory invisible too, not just unwritable --
+    that's a real but separate property from "reads outside working_dir work"."""
+    readme = Path(__file__).resolve().parent.parent / "README.md"
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, f"cat {readme}")
+
+    assert "# coding-agent" in out
+
+
+def test_run_shell_falls_back_unsandboxed_with_warning(make_ctx, monkeypatch):
+    monkeypatch.setattr(sandbox, "wrap_command", lambda command, working_dir: None)
+    ctx = make_ctx()
+
+    out = tools.run_shell(ctx, "echo hi")
+
+    assert "warning" in out.lower()
+    assert "hi" in out
+    assert "[exit code: 0]" in out
+
+
+def test_run_shell_no_sandbox_flag_skips_sandboxing_without_warning(make_ctx):
+    ctx = make_ctx(sandbox=False)
+
+    out = tools.run_shell(ctx, "echo hi")
+
+    assert "warning" not in out.lower()
+    assert "hi" in out
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["../escape.txt", "../../etc/passwd", "a/../../escape.txt"],
+)
+def test_path_escape_is_blocked(make_ctx, path):
+    ctx = make_ctx()
+    with pytest.raises(ModelRetry):
+        tools.read_file(ctx, path)
