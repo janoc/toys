@@ -6,6 +6,7 @@ import pytest
 from pydantic_ai import ModelRetry
 
 from coding_agent import sandbox, tools
+from coding_agent.skills import Skill
 
 
 def test_write_then_read_round_trip(make_ctx, tmp_path):
@@ -204,3 +205,34 @@ def test_path_escape_is_blocked(make_ctx, path):
     ctx = make_ctx()
     with pytest.raises(ModelRetry):
         tools.read_file(ctx, path)
+
+
+def test_list_skills_empty(make_ctx):
+    ctx = make_ctx()
+    assert tools.list_skills(ctx) == "(no skills found)"
+
+
+def test_list_skills_formats_name_and_description(make_ctx, tmp_path):
+    skill = Skill(name="my-skill", description="Does a thing.", path=tmp_path)
+    ctx = make_ctx(skills=[skill])
+
+    assert tools.list_skills(ctx) == "my-skill: Does a thing."
+
+
+def test_use_skill_returns_body(make_ctx, tmp_path):
+    (tmp_path / "SKILL.md").write_text("---\nname: my-skill\ndescription: d\n---\n\nDo the thing.\n")
+    skill = Skill(name="my-skill", description="d", path=tmp_path)
+    ctx = make_ctx(skills=[skill])
+
+    out = tools.use_skill(ctx, "my-skill")
+
+    assert "my-skill" in out
+    assert "Do the thing." in out
+
+
+def test_use_skill_unknown_name_raises_retry_listing_available(make_ctx, tmp_path):
+    skill = Skill(name="known-skill", description="d", path=tmp_path)
+    ctx = make_ctx(skills=[skill])
+
+    with pytest.raises(ModelRetry, match="known-skill"):
+        tools.use_skill(ctx, "nonexistent")

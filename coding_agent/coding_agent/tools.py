@@ -14,6 +14,10 @@ a human (or test) must read the command text and approve it.
 
 Every tool that changes state or runs a command goes through
 ``ctx.deps.confirm`` first, so a human (or test) can approve/deny it.
+
+list_skills/use_skill are unrelated to the working-directory sandbox: they
+read Claude Code skill files from a separate, user-configured directory
+(see skills.py and deps.py's `skills` field) and are read-only.
 """
 
 from __future__ import annotations
@@ -235,4 +239,38 @@ def run_shell(
     return _truncate(output)
 
 
-ALL_TOOLS = (read_file, write_file, edit_file, list_dir, search_files, run_shell)
+def list_skills(ctx: RunContext[AgentDeps]) -> str:
+    """List available Claude Code skills: reusable instructions for specific
+    kinds of tasks (e.g. a project's own conventions for a recurring job).
+    Check this when a task might match one before improvising an approach.
+    Use use_skill to load a skill's full instructions by name.
+    """
+    if not ctx.deps.skills:
+        return "(no skills found)"
+    return "\n".join(f"{skill.name}: {skill.description}" for skill in ctx.deps.skills)
+
+
+def use_skill(ctx: RunContext[AgentDeps], name: str) -> str:
+    """Load a skill's full instructions by the exact name list_skills gave.
+
+    Args:
+        name: The skill's name, exactly as list_skills printed it.
+    """
+    for skill in ctx.deps.skills:
+        if skill.name == name:
+            return f"Skill '{name}' loaded. Follow these instructions:\n\n{skill.body()}"
+
+    available = ", ".join(skill.name for skill in ctx.deps.skills) or "(none)"
+    raise ModelRetry(f"No skill named '{name}'. Available: {available}")
+
+
+ALL_TOOLS = (
+    read_file,
+    write_file,
+    edit_file,
+    list_dir,
+    search_files,
+    run_shell,
+    list_skills,
+    use_skill,
+)

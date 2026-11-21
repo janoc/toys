@@ -3,11 +3,13 @@ confirmation hook used before risky (file-writing/shell) actions."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
 from pydantic_ai import ModelRetry
+
+from .skills import Skill
 
 
 class Confirm(Protocol):
@@ -26,6 +28,10 @@ class AgentDeps:
     """Whether run_shell should use an OS-level sandbox (see sandbox.py) to
     confine command *writes* to working_dir. Has no effect on the other
     tools, which are always confined to working_dir via resolve() below."""
+    skills: list[Skill] = field(default_factory=list)
+    """Skills discovered at startup (see skills.py); not sandboxed to
+    working_dir -- they live in a separate, user-configured directory
+    (default ~/.claude/skills) and are read-only from the agent's side."""
 
     def resolve(self, path: str) -> Path:
         """Resolve a tool-supplied path against working_dir, refusing escapes."""

@@ -99,6 +99,9 @@ Flags:
   confined to `--dir` regardless of this flag). Useful if the sandbox tool
   misbehaves in your environment, or you deliberately need a command to
   reach outside the working directory.
+- `--skills-dir` — directory of [Claude Code
+  skills](https://docs.claude.com/en/docs/claude-code/skills) to make
+  available (default: `~/.claude/skills`) — see **Skills** below.
 - `--session` — id used to persist/resume conversation history across runs
   (stored under `~/.coding_agent/sessions/`). Defaults to `"default"`.
 - `--new` — ignore saved history and start a fresh conversation.
@@ -143,13 +146,61 @@ The user's per-command approval (unless `--yes`) is still the primary
 safety check — the sandbox is a second, independent layer, not a
 replacement for reviewing what a command does before approving it.
 
+## Skills
+
+The agent can load [Claude Code
+skills](https://docs.claude.com/en/docs/claude-code/skills): packaged
+instructions for a specific kind of task, each a directory with a
+`SKILL.md` file —
+
+```
+~/.claude/skills/
+  my-skill/
+    SKILL.md
+```
+
+```markdown
+---
+name: my-skill
+description: One or two sentences describing when this applies.
+---
+
+Full instructions in Markdown, loaded into context when the agent uses
+this skill.
+```
+
+At startup, every immediate subdirectory of `--skills-dir` (default
+`~/.claude/skills`) with a `SKILL.md` is scanned for `name` and
+`description` in its YAML frontmatter. The agent gets two tools:
+`list_skills` (the name + description of every discovered skill — a short
+catalog, not the full instructions) and `use_skill(name)` (loads that
+skill's full body as a tool result, so the model can follow it for the
+rest of the conversation). The system prompt tells the model to check
+`list_skills` before improvising an approach to a task.
+
+What's **not** implemented, unlike Claude Code itself: the `allowed-tools`
+frontmatter field (not read or enforced — a skill can't restrict which of
+this agent's own tools may be used while it's active), a skill's own
+bundled resource files (`scripts/`, `references/`, `assets/` — only
+`SKILL.md`'s body is loaded, not sibling files, though the model can still
+reach them with the ordinary file tools since nothing stops it from
+reading inside a skill's directory if it already knows the path), and
+plugin-scoped `plugin:skill` names. A `SKILL.md` missing `name` or
+`description`, or one that fails to parse as YAML frontmatter, is skipped
+with a warning on stderr rather than failing startup.
+
+Skills live outside `--dir`'s sandbox — `--skills-dir` is a separate,
+explicitly user-configured location, not subject to the file-tool or
+shell-sandbox boundary described above.
+
 ## Architecture
 
 ```
 coding_agent/
-  deps.py         AgentDeps: sandbox root + confirm() hook, injected into every tool call
-  tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell
+  deps.py         AgentDeps: sandbox root + confirm() hook + skills, injected into every tool call
+  tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell, list_skills, use_skill
   sandbox.py      wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
+  skills.py       discover_skills(): scans a directory for SKILL.md files
   models.py       resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
   agent.py        build_agent(model) -> pydantic_ai.Agent wired up with the system prompt + tools
   persistence.py  save/load conversation history (JSON) so sessions can be resumed
@@ -176,7 +227,8 @@ Tests run fully offline (no network, no API key, no container runtime):
 `tests/test_tools.py` exercises the tools directly against a throwaway
 `RunContext` — including the sandbox tests, which run real `bwrap`/
 `sandbox-exec` subprocesses and are skipped automatically on a host with
-neither — and `tests/test_agent.py` drives the real `Agent` loop with
-pydantic-ai's `FunctionModel` — a scripted fake
-model — so the agentic loop (tool dispatch, confirmation, history resumption)
-is verified without any network call or API key.
+neither — `tests/test_skills.py` exercises skill discovery/parsing against
+real temp `SKILL.md` files, and `tests/test_agent.py` drives the real
+`Agent` loop with pydantic-ai's `FunctionModel` — a scripted fake model —
+so the agentic loop (tool dispatch, confirmation, history resumption,
+skill loading) is verified without any network call or API key.

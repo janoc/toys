@@ -5,6 +5,7 @@ description = "A small, pluggable-model coding agent built on pydantic-ai"
 requires-python = ">=3.12"
 dependencies = [
     "pydantic-ai-slim[anthropic,openai]>=2.71.0",
+    "pyyaml>=6.0.4",
 ]
 
 [project.scripts]

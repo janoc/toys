@@ -31,6 +31,12 @@ Prefer small, targeted edits (edit_file) over rewriting whole files \
 (write_file). Before editing a file you have not yet seen in this \
 conversation, read it first. When a task is ambiguous, make a reasonable \
 assumption and state it rather than refusing to proceed.
+
+You also have access to the user's Claude Code skills: packaged \
+instructions for specific kinds of tasks, loaded from a directory outside \
+the sandbox (not restricted by it). Call list_skills if a task might match \
+one before improvising an approach, and use_skill to load the full \
+instructions of one that matches.
 """
 
 
