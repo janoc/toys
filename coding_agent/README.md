@@ -118,29 +118,41 @@ mechanism, not a string check on the command text:
   — a mount namespace where the whole filesystem is mounted read-only except
   the working directory. `apt install bubblewrap` / `dnf install bubblewrap`
   / etc. if it's not already on your system.
-- **macOS**: `sandbox-exec` (Seatbelt), built in. This path is implemented
-  from documented Seatbelt syntax but — unlike the Linux path, which has
-  tests exercising it — hasn't been run against a real macOS sandbox-exec
+- **macOS**: `sandbox-exec` (Seatbelt), built in. Unlike the Linux path,
+  there's no mount-namespace equivalent, so there's no isolated scratch
+  `/tmp` either — a command that needs to write somewhere other than
+  `--dir` simply can't on macOS, full stop (that's intentional: an earlier
+  version of this allowed writes to the real `/private/tmp`, which
+  contradicted the guarantee below). This path is implemented from
+  documented Seatbelt syntax but — unlike the Linux path, which has tests
+  exercising it — hasn't been run against a real macOS `sandbox-exec`
   during this project's development, so treat it as best-effort.
 - **Neither available**: the command runs unsandboxed, and its output is
-  prefixed with a `[warning: ...]` line saying so. The agent is told to take
-  that warning seriously, but nothing stops a command from reaching outside
-  the working directory in that case.
+  prefixed with a `[warning: ...]` line saying so — the human sees this at
+  *approval* time too (the confirmation prompt itself says "NOT
+  OS-sandboxed"), not just after the fact. The agent is told to take that
+  warning seriously, but nothing stops a command from reaching outside the
+  working directory in that case.
 
 What this does *not* do: restrict reads (most commands need to read system
 libraries/binaries to run at all) or restrict network access. A command can
 still read secrets elsewhere on disk or exfiltrate data over the network; it
-just can't write/delete/overwrite anything outside `--dir`. Because the
-sandbox also gives the command a private, empty `/tmp` (so it can scratch-write
-without touching the host's shared `/tmp`), a path under `/tmp` other than
-the working directory is invisible inside the sandbox too, not merely
-read-only — worth knowing if `--dir` itself happens to live under `/tmp`.
+just can't write/delete/overwrite anything outside `--dir`. On Linux, the
+sandbox also gives the command a private, empty `/tmp` (so it can
+scratch-write without touching the host's shared `/tmp`), so a path under
+`/tmp` other than the working directory is invisible inside the sandbox too,
+not merely read-only — worth knowing if `--dir` itself happens to live under
+`/tmp`. macOS has no equivalent.
 
-Because this is enforced by the kernel's mount namespace rather than by
-inspecting the command string, it isn't defeated by `cd ..`, absolute paths,
-or a symlink inside the working directory that points elsewhere — unlike the
-Python-level path checks the file tools use (see `deps.py`), which a
-symlink could in principle confuse.
+Because this is enforced by the kernel's mount namespace (Linux) rather than
+by inspecting the command string, it isn't defeated by `cd ..`, absolute
+paths, or a symlink inside the working directory that points elsewhere —
+unlike naive Python-level path checks, which a symlink could confuse. The
+file tools (`list_dir` included) and the skill-resource tools filter every
+path they report or touch through the same containment check
+(`deps.path_is_within`), so a symlink pointing outside the sandbox is
+neither followed nor disclosed there either, even though they're enforced
+in Python rather than by a mount namespace.
 
 The user's per-command approval (unless `--yes`) is still the primary
 safety check — the sandbox is a second, independent layer, not a
@@ -163,31 +175,56 @@ instructions for a specific kind of task, each a directory with a
 ---
 name: my-skill
 description: One or two sentences describing when this applies.
+allowed-tools: read_file, list_dir      # optional
 ---
 
 Full instructions in Markdown, loaded into context when the agent uses
 this skill.
 ```
 
-At startup, every immediate subdirectory of `--skills-dir` (default
-`~/.claude/skills`) with a `SKILL.md` is scanned for `name` and
-`description` in its YAML frontmatter. The agent gets two tools:
-`list_skills` (the name + description of every discovered skill — a short
-catalog, not the full instructions) and `use_skill(name)` (loads that
-skill's full body as a tool result, so the model can follow it for the
-rest of the conversation). The system prompt tells the model to check
-`list_skills` before improvising an approach to a task.
+At startup, every `SKILL.md` under `--skills-dir` (default
+`~/.claude/skills`) — directly in a subdirectory, or one level deeper under
+a namespace directory, see below — is scanned for `name` and `description`
+in its YAML frontmatter (both required, as non-empty strings). The agent
+gets four tools:
 
-What's **not** implemented, unlike Claude Code itself: the `allowed-tools`
-frontmatter field (not read or enforced — a skill can't restrict which of
-this agent's own tools may be used while it's active), a skill's own
-bundled resource files (`scripts/`, `references/`, `assets/` — only
-`SKILL.md`'s body is loaded, not sibling files, though the model can still
-reach them with the ordinary file tools since nothing stops it from
-reading inside a skill's directory if it already knows the path), and
-plugin-scoped `plugin:skill` names. A `SKILL.md` missing `name` or
-`description`, or one that fails to parse as YAML frontmatter, is skipped
-with a warning on stderr rather than failing startup.
+- `list_skills` — the name + description of every discovered skill, a
+  short catalog, not the full instructions.
+- `use_skill(name)` — loads that skill's full body as a tool result, and
+  makes it the *active* skill for the rest of the conversation (see
+  `allowed-tools` below). The system prompt tells the model to check
+  `list_skills` before improvising an approach to a task.
+- `list_skill_files(name, path=".")` / `read_skill_file(name, path)` — list
+  and read a skill's *other* bundled files (`scripts/`, `references/`,
+  `assets/`, ...) by path relative to the skill's own directory — separate
+  from `use_skill`'s own instructions text, and separate from `--dir`'s
+  sandbox (these are always confined to that one skill's own directory,
+  via the same containment check `deps.py` uses for `--dir`).
+
+**`allowed-tools`** (optional YAML list or comma-separated string): once
+`use_skill` activates a skill that declares it, the model is only offered
+that skill's listed tools for the rest of the run — plus `list_skills`,
+`use_skill`, `list_skill_files` and `read_skill_file`, which stay available
+so the model isn't stranded. This is enforced by not offering the excluded
+tools to the model at all (a pydantic-ai `prepare` hook, see `agent.py`),
+not by telling the model no after it tries. There's currently no way to
+*deactivate* a restrictive skill mid-conversation short of activating a
+different, less restrictive one — each CLI run/`--new` starts with no
+active skill.
+
+**Namespaced (`plugin:skill`) names**: a directory under `--skills-dir`
+with no `SKILL.md` of its own is treated as a namespace and searched one
+level deeper (not recursively further than that); a skill found there is
+addressed as `<namespace>:<name>` everywhere (`list_skills`, `use_skill`,
+...). This project has no actual plugin system (no install/versioning/
+marketplace) — "namespace" here is just a directory name, matching Claude
+Code's naming convention without claiming its full plugin semantics.
+
+A `SKILL.md` missing `name`/`description`, with a non-string value for
+either (e.g. an unquoted `name: no`, which YAML parses as the boolean
+`False`, not the string `"no"`), or that fails to parse (including with
+CRLF line endings — tolerated) is skipped with a warning on stderr rather
+than failing startup.
 
 Skills live outside `--dir`'s sandbox — `--skills-dir` is a separate,
 explicitly user-configured location, not subject to the file-tool or
@@ -197,25 +234,33 @@ shell-sandbox boundary described above.
 
 ```
 coding_agent/
-  deps.py         AgentDeps: sandbox root + confirm() hook + skills, injected into every tool call
-  tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell, list_skills, use_skill
+  deps.py         AgentDeps: sandbox root + confirm() hook + skills/active_skill, shared path_is_within()
+  tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell,
+                  list_skills, use_skill, list_skill_files, read_skill_file
   sandbox.py      wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
-  skills.py       discover_skills(): scans a directory for SKILL.md files
+  skills.py       discover_skills(): scans a directory for (optionally namespaced) SKILL.md files
   models.py       resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
-  agent.py        build_agent(model) -> pydantic_ai.Agent wired up with the system prompt + tools
+  agent.py        build_agent(model) -> pydantic_ai.Agent; also the allowed-tools gating hook
   persistence.py  save/load conversation history (JSON) so sessions can be resumed
   cli.py          argparse entry point: one-shot run or interactive REPL
 ```
 
 pydantic-ai's `Agent` already provides the ReAct loop (call the model, run
 any tool calls it asks for, feed results back, repeat until it answers in
-text) and the multi-provider model abstraction, so this project only needs
-to supply the tools, the sandboxing/confirmation policy, and a CLI.
+text), the multi-provider model abstraction, and a per-tool `prepare` hook
+(used for `allowed-tools` gating), so this project only needs to supply the
+tools, the sandboxing/confirmation policy, and a CLI.
 
 Risky tools (`write_file`, `edit_file`, `run_shell`) call
 `ctx.deps.confirm(action, detail)` before doing anything; a decline raises
 `ModelRetry`, which pydantic-ai turns into a tool-error result the model
-sees and can react to (e.g. explain why it couldn't proceed).
+sees and can react to (e.g. explain why it couldn't proceed). Every tool
+error the model could plausibly act on (bad path, bad argument, permission
+denied, a binary file where text was expected, ...) raises `ModelRetry`
+rather than letting the underlying exception escape -- pydantic-ai's tool
+dispatch only catches `ModelRetry`, so anything else crashes the whole run;
+the REPL also wraps each turn in a last-resort `try`/`except` so a bug
+surfacing some other way still doesn't kill the whole interactive session.
 
 ## Tests
 
@@ -227,8 +272,11 @@ Tests run fully offline (no network, no API key, no container runtime):
 `tests/test_tools.py` exercises the tools directly against a throwaway
 `RunContext` — including the sandbox tests, which run real `bwrap`/
 `sandbox-exec` subprocesses and are skipped automatically on a host with
-neither — `tests/test_skills.py` exercises skill discovery/parsing against
-real temp `SKILL.md` files, and `tests/test_agent.py` drives the real
-`Agent` loop with pydantic-ai's `FunctionModel` — a scripted fake model —
-so the agentic loop (tool dispatch, confirmation, history resumption,
-skill loading) is verified without any network call or API key.
+neither — `tests/test_skills.py` exercises skill discovery/parsing
+(including namespacing, `allowed-tools`, CRLF, and the YAML
+boolean-coercion edge case) against real temp `SKILL.md` files,
+`tests/test_cli.py` covers the confirmation prompt and argument parsing,
+and `tests/test_agent.py` drives the real `Agent` loop with pydantic-ai's
+`FunctionModel` — a scripted fake model — so the agentic loop (tool
+dispatch, confirmation, history resumption, skill loading, `allowed-tools`
+gating) is verified without any network call or API key.

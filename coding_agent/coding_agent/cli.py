@@ -20,7 +20,13 @@ def make_confirm(auto_approve: bool):
         return lambda action, detail: True
 
     def confirm(action: str, detail: str) -> bool:
-        reply = input(f"\n[{action}] {detail}\nAllow? [y/N] ").strip().lower()
+        try:
+            reply = input(f"\n[{action}] {detail}\nAllow? [y/N] ").strip().lower()
+        except EOFError:
+            # No TTY/stdin to ask (e.g. a script or CI running one-shot
+            # without --yes): treat as declined rather than crash the run.
+            print()
+            return False
         return reply in ("y", "yes")
 
     return confirm
@@ -60,7 +66,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--skills-dir",
         default=str(DEFAULT_SKILLS_DIR),
         help=f"Directory of Claude Code skills to make available (default: {DEFAULT_SKILLS_DIR}). "
-        "Each immediate subdirectory with a SKILL.md is loaded as one skill.",
+        "Each subdirectory with a SKILL.md is loaded as one skill; a subdirectory with no "
+        "SKILL.md of its own is treated as a namespace and searched one level deeper "
+        "(skills found there are addressed as namespace:name).",
     )
     parser.add_argument("--session", default="default", help="Session id to persist/resume conversation history")
     parser.add_argument("--new", action="store_true", help="Start a fresh conversation, discarding any saved session history")
@@ -94,8 +102,7 @@ def main(argv: list[str] | None = None) -> int:
     history = [] if args.new else load_history(args.session)
 
     if args.prompt:
-        history = _run_turn(agent, deps, args.prompt, history)
-        save_history(args.session, history)
+        _run_and_save(agent, deps, args.prompt, history, args.session)
         return 0
 
     model_label = f"{args.model} @ {args.base_url}" if args.base_url else args.model
@@ -114,16 +121,22 @@ def main(argv: list[str] | None = None) -> int:
             continue
         if user_input in ("exit", "quit"):
             break
-        history = _run_turn(agent, deps, user_input, history)
-        save_history(args.session, history)
+        try:
+            history = _run_and_save(agent, deps, user_input, history, args.session)
+        except Exception as exc:  # noqa: BLE001 -- last-resort REPL safety net
+            # A bug in a tool, the model API, etc. shouldn't kill the whole
+            # interactive session; that turn's history is simply not saved.
+            print(f"error: {exc}", file=sys.stderr)
 
     return 0
 
 
-def _run_turn(agent, deps: AgentDeps, prompt: str, history) -> list:
+def _run_and_save(agent, deps: AgentDeps, prompt: str, history: list, session: str) -> list:
     result = agent.run_sync(prompt, deps=deps, message_history=history)
     print(result.output)
-    return result.all_messages()
+    history = result.all_messages()
+    save_history(session, history)
+    return history
 
 
 if __name__ == "__main__":

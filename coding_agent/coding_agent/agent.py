@@ -2,13 +2,37 @@
 
 from __future__ import annotations
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import KnownModelName, Model
+from pydantic_ai.tools import ToolDefinition
 
 from .deps import AgentDeps
 from .tools import ALL_TOOLS
 
 DEFAULT_MODEL = "anthropic:claude-sonnet-5-5"
+
+# Always offered, even while a skill's `allowed-tools` is restricting
+# everything else: without this a model that activates a restrictive skill
+# would have no way to inspect further skill files or switch skills.
+ALWAYS_AVAILABLE_TOOLS = frozenset(
+    {"list_skills", "use_skill", "list_skill_files", "read_skill_file"}
+)
+
+
+def _skill_tool_gate(
+    ctx: RunContext[AgentDeps], tool_def: ToolDefinition
+) -> ToolDefinition | None:
+    """Tool `prepare` hook enforcing the active skill's `allowed-tools`.
+
+    Returning None excludes the tool from that step's request entirely --
+    the model is never offered it, not just told no if it tries.
+    """
+    skill = ctx.deps.active_skill
+    if skill is None or skill.allowed_tools is None:
+        return tool_def
+    if tool_def.name in ALWAYS_AVAILABLE_TOOLS or tool_def.name in skill.allowed_tools:
+        return tool_def
+    return None
 
 SYSTEM_PROMPT = """\
 You are a careful, autonomous coding agent. You help with software \
@@ -36,7 +60,12 @@ You also have access to the user's Claude Code skills: packaged \
 instructions for specific kinds of tasks, loaded from a directory outside \
 the sandbox (not restricted by it). Call list_skills if a task might match \
 one before improvising an approach, and use_skill to load the full \
-instructions of one that matches.
+instructions of one that matches. A skill may bundle its own extra files \
+(scripts, reference docs, assets) alongside its instructions -- use \
+list_skill_files/read_skill_file to see and read those, separately from \
+use_skill's own instructions text. If a skill declares `allowed-tools`, \
+activating it with use_skill restricts you to just those tools (plus the \
+skill tools themselves) until a different skill is activated.
 """
 
 
@@ -47,5 +76,5 @@ def build_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[Ag
         system_prompt=SYSTEM_PROMPT,
     )
     for tool in ALL_TOOLS:
-        agent.tool(tool)
+        agent.tool(tool, prepare=_skill_tool_gate)
     return agent

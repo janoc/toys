@@ -70,6 +70,13 @@ def test_edit_file_not_found_string_raises(make_ctx):
         tools.edit_file(ctx, "f.txt", "missing", "x")
 
 
+def test_edit_file_on_non_utf8_file_raises_retry(make_ctx, tmp_path):
+    ctx = make_ctx()
+    (tmp_path / "bin.dat").write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(ModelRetry):
+        tools.edit_file(ctx, "bin.dat", "a", "b")
+
+
 def test_edit_file_on_existing_directory_raises_retry(make_ctx, tmp_path):
     ctx = make_ctx()
     (tmp_path / "adir").mkdir()
@@ -83,6 +90,13 @@ def test_write_declined_raises_retry(make_ctx):
         tools.write_file(ctx, "f.txt", "x")
 
 
+def test_write_file_raises_retry_when_ancestor_is_a_file(make_ctx, tmp_path):
+    ctx = make_ctx()
+    (tmp_path / "foo").write_text("I'm a file, not a directory")
+    with pytest.raises(ModelRetry):
+        tools.write_file(ctx, "foo/bar.txt", "x")
+
+
 def test_list_dir(make_ctx, tmp_path):
     ctx = make_ctx()
     tools.write_file(ctx, "a.txt", "")
@@ -90,6 +104,16 @@ def test_list_dir(make_ctx, tmp_path):
     out = tools.list_dir(ctx, ".")
     assert "f  a.txt" in out
     assert "d  sub" in out
+
+
+def test_list_dir_hides_symlink_pointing_outside_sandbox(make_ctx, tmp_path, tmp_path_factory):
+    ctx = make_ctx()
+    outside = tmp_path_factory.mktemp("outside")
+    (tmp_path / "escape-link").symlink_to(outside)
+
+    out = tools.list_dir(ctx, ".")
+
+    assert "escape-link" not in out
 
 
 def test_search_files_finds_match(make_ctx):
@@ -118,6 +142,12 @@ def test_search_files_glob_cannot_escape_sandbox(make_ctx, tmp_path):
         outside.unlink()
 
 
+def test_search_files_absolute_glob_raises_retry(make_ctx):
+    ctx = make_ctx()
+    with pytest.raises(ModelRetry):
+        tools.search_files(ctx, "x", path=".", glob="/etc/*")
+
+
 def test_run_shell_captures_stdout_and_exit_code(make_ctx):
     ctx = make_ctx()
     out = tools.run_shell(ctx, "echo hi")
@@ -127,6 +157,18 @@ def test_run_shell_captures_stdout_and_exit_code(make_ctx):
 
 def test_run_shell_declined_raises_retry(make_ctx):
     ctx = make_ctx(confirm=lambda action, detail: False)
+    with pytest.raises(ModelRetry):
+        tools.run_shell(ctx, "echo hi")
+
+
+def test_run_shell_exec_failure_raises_retry(make_ctx, monkeypatch):
+    ctx = make_ctx()
+
+    def _boom(*args, **kwargs):
+        raise OSError("exec failed")
+
+    monkeypatch.setattr(tools.subprocess, "run", _boom)
+
     with pytest.raises(ModelRetry):
         tools.run_shell(ctx, "echo hi")
 
@@ -213,26 +255,88 @@ def test_list_skills_empty(make_ctx):
 
 
 def test_list_skills_formats_name_and_description(make_ctx, tmp_path):
-    skill = Skill(name="my-skill", description="Does a thing.", path=tmp_path)
+    skill = Skill(name="my-skill", description="Does a thing.", path=tmp_path, body="Body.")
     ctx = make_ctx(skills=[skill])
 
     assert tools.list_skills(ctx) == "my-skill: Does a thing."
 
 
-def test_use_skill_returns_body(make_ctx, tmp_path):
-    (tmp_path / "SKILL.md").write_text("---\nname: my-skill\ndescription: d\n---\n\nDo the thing.\n")
-    skill = Skill(name="my-skill", description="d", path=tmp_path)
+def test_use_skill_returns_body_and_sets_active_skill(make_ctx, tmp_path):
+    skill = Skill(name="my-skill", description="d", path=tmp_path, body="Do the thing.")
     ctx = make_ctx(skills=[skill])
 
     out = tools.use_skill(ctx, "my-skill")
 
     assert "my-skill" in out
     assert "Do the thing." in out
+    assert ctx.deps.active_skill is skill
+
+
+def test_use_skill_notes_allowed_tools_restriction(make_ctx, tmp_path):
+    skill = Skill(
+        name="restricted", description="d", path=tmp_path, body="Body.",
+        allowed_tools=("read_file", "list_dir"),
+    )
+    ctx = make_ctx(skills=[skill])
+
+    out = tools.use_skill(ctx, "restricted")
+
+    assert "read_file" in out
+    assert "list_dir" in out
 
 
 def test_use_skill_unknown_name_raises_retry_listing_available(make_ctx, tmp_path):
-    skill = Skill(name="known-skill", description="d", path=tmp_path)
+    skill = Skill(name="known-skill", description="d", path=tmp_path, body="Body.")
     ctx = make_ctx(skills=[skill])
 
     with pytest.raises(ModelRetry, match="known-skill"):
         tools.use_skill(ctx, "nonexistent")
+
+
+def test_list_skill_files_lists_bundled_resources(make_ctx, tmp_path):
+    skill_dir = tmp_path / "skill-src"
+    skill_dir.mkdir()
+    (skill_dir / "reference.md").write_text("docs")
+    (skill_dir / "scripts").mkdir()
+    skill = Skill(name="my-skill", description="d", path=skill_dir, body="Body.")
+    ctx = make_ctx(skills=[skill])
+
+    out = tools.list_skill_files(ctx, "my-skill")
+
+    assert "f  reference.md" in out
+    assert "d  scripts" in out
+
+
+def test_list_skill_files_cannot_escape_skill_directory(make_ctx, tmp_path):
+    skill_dir = tmp_path / "skill-src"
+    skill_dir.mkdir()
+    (tmp_path / "outside-secret.txt").write_text("secret")
+    skill = Skill(name="my-skill", description="d", path=skill_dir, body="Body.")
+    ctx = make_ctx(skills=[skill])
+
+    with pytest.raises(ModelRetry):
+        tools.list_skill_files(ctx, "my-skill", path="..")
+
+
+def test_read_skill_file_reads_bundled_resource(make_ctx, tmp_path):
+    skill_dir = tmp_path / "skill-src"
+    skill_dir.mkdir()
+    (skill_dir / "reference.md").write_text("line one\nline two\n")
+    skill = Skill(name="my-skill", description="d", path=skill_dir, body="Body.")
+    ctx = make_ctx(skills=[skill])
+
+    out = tools.read_skill_file(ctx, "my-skill", "reference.md")
+
+    assert "line one" in out
+    assert "line two" in out
+
+
+def test_read_skill_file_cannot_escape_skill_directory(make_ctx, tmp_path):
+    skill_dir = tmp_path / "skill-src"
+    skill_dir.mkdir()
+    (tmp_path / "outside-secret.txt").write_text("secret")
+    skill = Skill(name="my-skill", description="d", path=skill_dir, body="Body.")
+    ctx = make_ctx(skills=[skill])
+
+    with pytest.raises(ModelRetry):
+        tools.read_skill_file(ctx, "my-skill", "../outside-secret.txt")

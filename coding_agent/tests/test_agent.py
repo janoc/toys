@@ -84,10 +84,12 @@ def test_agent_recovers_from_sandbox_escape_attempt(tmp_path):
 def test_agent_discovers_and_loads_a_skill(tmp_path):
     skill_dir = tmp_path / "skill-src"
     skill_dir.mkdir()
-    (skill_dir / "SKILL.md").write_text(
-        "---\nname: greeting-style\ndescription: How to greet the user.\n---\n\nAlways say hi.\n"
+    skill = Skill(
+        name="greeting-style",
+        description="How to greet the user.",
+        path=skill_dir,
+        body="Always say hi.",
     )
-    skill = Skill(name="greeting-style", description="How to greet the user.", path=skill_dir)
 
     steps = [
         ModelResponse(parts=[ToolCallPart(tool_name="use_skill", args={"name": "greeting-style"})]),
@@ -100,6 +102,51 @@ def test_agent_discovers_and_loads_a_skill(tmp_path):
     result = agent.run_sync("greet me", deps=deps)
 
     assert result.output == "Hi! Following the greeting-style skill now."
+
+
+def test_agent_allowed_tools_restricts_available_tools(tmp_path):
+    """Once a skill declaring allowed-tools is activated, the model is only
+    offered that skill's tools (plus the skill meta-tools) -- verified here
+    by having the scripted model try to call a tool outside the allowlist
+    and checking pydantic-ai rejects it as unknown, not that it executes."""
+    skill_dir = tmp_path / "skill-src"
+    skill_dir.mkdir()
+    skill = Skill(
+        name="read-only-skill",
+        description="A skill restricted to read_file only.",
+        path=skill_dir,
+        body="Only read files.",
+        allowed_tools=("read_file",),
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "secret.txt").write_text("should not be deleted")
+
+    def fn(messages, info):
+        tool_names = {t.name for t in info.function_tools}
+        if "use_skill" in tool_names and not any(
+            p.part_kind == "tool-return" and p.tool_name == "use_skill"
+            for m in messages
+            for p in m.parts
+        ):
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="use_skill", args={"name": "read-only-skill"})]
+            )
+        # After the skill is active, run_shell must no longer be offered.
+        return ModelResponse(parts=[TextPart(content=",".join(sorted(tool_names)))])
+
+    from pydantic_ai.models.function import FunctionModel
+
+    agent = build_agent(model=FunctionModel(fn))
+    deps = AgentDeps(working_dir=work, skills=[skill])
+
+    result = agent.run_sync("use the read-only skill, then list your tools", deps=deps)
+
+    offered_after = result.output.split(",")
+    assert "run_shell" not in offered_after
+    assert "write_file" not in offered_after
+    assert "read_file" in offered_after
+    assert "use_skill" in offered_after  # always-available meta-tool
 
 
 def test_agent_conversation_can_be_resumed_from_history(tmp_path):

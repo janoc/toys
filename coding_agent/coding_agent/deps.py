@@ -1,5 +1,6 @@
-"""Dependencies injected into every tool call: the sandbox root and the
-confirmation hook used before risky (file-writing/shell) actions."""
+"""Dependencies injected into every tool call: the sandbox root, the
+confirmation hook used before risky (file-writing/shell) actions, and
+discovered skills."""
 
 from __future__ import annotations
 
@@ -20,6 +21,20 @@ def always_approve(action: str, detail: str) -> bool:
     return True
 
 
+def path_is_within(root: Path, candidate: Path) -> bool:
+    """Whether `candidate` (resolved) is `root` (resolved) or inside it.
+
+    The one containment check every path-producing tool must use before
+    reporting or touching a path that didn't come from resolve()/resolve_in()
+    themselves -- e.g. glob() or iterdir() results, which can carry
+    unresolved '..' segments, or be symlinks, that a naive prefix/relative_to
+    check on the unresolved path would miss.
+    """
+    root = root.resolve()
+    resolved = candidate.resolve()
+    return resolved == root or root in resolved.parents
+
+
 @dataclass
 class AgentDeps:
     working_dir: Path
@@ -32,24 +47,24 @@ class AgentDeps:
     """Skills discovered at startup (see skills.py); not sandboxed to
     working_dir -- they live in a separate, user-configured directory
     (default ~/.claude/skills) and are read-only from the agent's side."""
+    active_skill: Skill | None = None
+    """Set by use_skill(); if that skill declares `allowed-tools`, agent.py's
+    tool-gating uses this to restrict which tools are offered to the model."""
 
     def resolve(self, path: str) -> Path:
         """Resolve a tool-supplied path against working_dir, refusing escapes."""
-        candidate = (self.working_dir / path).resolve()
-        if not self.contains(candidate):
-            raise ModelRetry(
-                f"Path '{path}' resolves outside the sandboxed working directory "
-                f"{self.working_dir.resolve()}"
-            )
-        return candidate
+        return self.resolve_in(self.working_dir, path, label="the sandboxed working directory")
 
     def contains(self, candidate: Path) -> bool:
-        """Whether an already-resolved absolute path is working_dir or inside it.
+        """Whether an already-resolved-or-not absolute path is working_dir or inside it."""
+        return path_is_within(self.working_dir, candidate)
 
-        Use this to filter paths that weren't produced by `resolve()` itself --
-        e.g. glob() results, which can carry unresolved '..' segments that a
-        naive prefix/relative_to check would miss.
-        """
-        root = self.working_dir.resolve()
-        resolved = candidate.resolve()
-        return resolved == root or root in resolved.parents
+    def resolve_in(self, root: Path, path: str, *, label: str) -> Path:
+        """Resolve a tool-supplied path against an arbitrary root (e.g. a
+        skill's own directory), refusing escapes the same way resolve() does
+        for working_dir."""
+        root = root.resolve()
+        candidate = (root / path).resolve()
+        if not path_is_within(root, candidate):
+            raise ModelRetry(f"Path '{path}' resolves outside {label} ({root})")
+        return candidate
