@@ -10,14 +10,21 @@ This only blocks writes outside the working directory. It does not restrict
 reads (most shell commands need to read system libraries/binaries to run at
 all) and does not restrict network access.
 
-One exception: the sandboxed command gets a private, empty /tmp instead of
-the host's (standard bubblewrap practice, so it can use scratch space
-without touching other processes' temp files or leaking state between
-runs). That means a path under /tmp other than working_dir is invisible
-inside the sandbox, not merely unwritable -- this matters if working_dir
-itself happens to live under /tmp (e.g. inside a CI job's tmp checkout):
-other /tmp paths won't be readable even though they're "outside" in the
-read-is-fine sense everything else outside working_dir gets.
+One exception, on Linux only: the bubblewrap-sandboxed command gets a
+private, empty /tmp instead of the host's (standard bubblewrap practice, so
+it can use scratch space without touching other processes' temp files or
+leaking state between runs). That means a path under /tmp other than
+working_dir is invisible inside the sandbox, not merely unwritable -- this
+matters if working_dir itself happens to live under /tmp (e.g. inside a CI
+job's tmp checkout): other /tmp paths won't be readable even though they're
+"outside" in the read-is-fine sense everything else outside working_dir
+gets. The macOS path has no equivalent isolated scratch space -- Seatbelt
+has no mount-namespace analogue -- so a command that needs to write
+somewhere other than working_dir on macOS simply can't, full stop; writes
+to the real /tmp are blocked like everywhere else outside working_dir,
+rather than silently allowed (an earlier version of this file allowed
+them, which contradicted the "writes outside working_dir are blocked"
+guarantee this module exists to provide).
 
 The Linux path (bubblewrap) is exercised by tests. The macOS path
 (sandbox-exec) is implemented from documented Seatbelt syntax but has not
@@ -73,8 +80,17 @@ def _sandbox_exec_argv(command: str, working_dir: Path) -> list[str] | None:
         "(version 1)\n"
         "(allow default)\n"
         '(deny file-write* (subpath "/"))\n'
-        f'(allow file-write* (subpath "{work}"))\n'
-        '(allow file-write* (subpath "/private/tmp"))\n'
-        '(allow file-write* (subpath "/private/var/folders"))\n'
+        f"(allow file-write* (subpath {_sexpr_string(work)}))\n"
     )
     return [sandbox_exec, "-p", profile, "sh", "-c", command]
+
+
+def _sexpr_string(value: str) -> str:
+    """Quote `value` as a Seatbelt S-expression string literal.
+
+    working_dir comes from --dir/the filesystem, not from the model, but
+    escaping it before splicing it into a mini-language string is cheap
+    insurance against a path containing a literal `"` breaking out of the
+    quoted subpath (or worse, silently changing which rule it ends up in).
+    """
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
