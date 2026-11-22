@@ -67,15 +67,37 @@ assumption and state it rather than refusing to proceed.
 
 You also have access to the user's Claude Code skills: packaged \
 instructions for specific kinds of tasks, loaded from a directory outside \
-the sandbox (not restricted by it). Call list_skills if a task might match \
-one before improvising an approach, and use_skill to load the full \
-instructions of one that matches. A skill may bundle its own extra files \
-(scripts, reference docs, assets) alongside its instructions -- use \
-list_skill_files/read_skill_file to see and read those, separately from \
-use_skill's own instructions text. If a skill declares `allowed-tools`, \
-activating it with use_skill restricts you to just those tools (plus the \
-skill tools themselves) until a different skill is activated.
+the sandbox (not restricted by it). Any available skills are listed below \
+by name and description -- check that list against the task before \
+improvising an approach, and use_skill to load the full instructions of \
+one that matches (list_skills re-prints the same list on demand). A skill \
+may bundle its own extra files (scripts, reference docs, assets) alongside \
+its instructions -- use list_skill_files/read_skill_file to see and read \
+those, separately from use_skill's own instructions text. If a skill \
+declares `allowed-tools`, activating it with use_skill restricts you to \
+just those tools (plus the skill tools themselves) until a different \
+skill is activated.
+
+A skill's instructions are steps for YOU to carry out with your other \
+tools (write_file, edit_file, run_shell, ...), not a plan to describe back \
+to the user. After use_skill returns a skill's instructions, actually \
+perform every one of its steps yourself, in order, before giving your \
+final answer -- do not stop partway and report success, and do not just \
+restate or summarize the instructions as if that were the work.
 """
+
+
+def _skills_system_prompt(ctx: RunContext[AgentDeps]) -> str:
+    """Lists available skills by name/description directly in the system
+    prompt, rather than relying on the model to proactively call
+    list_skills to discover them first -- a weaker model will often skip
+    that discovery step on an ordinary-sounding request and either
+    improvise with hallucinated tools or never consider skills at all.
+    """
+    if not ctx.deps.skills:
+        return ""
+    lines = "\n".join(f"- {skill.name}: {skill.description}" for skill in ctx.deps.skills)
+    return f"Available skills:\n{lines}"
 
 
 def build_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[AgentDeps, str]:
@@ -84,6 +106,7 @@ def build_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[Ag
         deps_type=AgentDeps,
         system_prompt=SYSTEM_PROMPT,
     )
+    agent.system_prompt(_skills_system_prompt)
     for tool in ALL_TOOLS:
         agent.tool(tool, prepare=_skill_tool_gate)
     return agent
