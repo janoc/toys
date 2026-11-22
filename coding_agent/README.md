@@ -11,7 +11,41 @@ just changing a model string.
 uv sync
 ```
 
+## Quickstart (local model, one command)
+
+No API key, no manual setup -- this single command builds llama.cpp,
+downloads a model, starts the server, and drops you into the agent's REPL:
+
+```bash
+uv run coding-agent-quickstart
+```
+
+The first run takes a few minutes (compiling llama.cpp, downloading a
+~2GB model); every run after that skips straight to starting the server
+(a few seconds) since the build and the model are cached in `vendor/` and
+`models/`. Pass a prompt through for a one-shot run instead of the REPL,
+and anything after the first flag this command doesn't itself recognize
+(or after a literal `--`) goes straight to `coding-agent`:
+
+```bash
+uv run coding-agent-quickstart --yes "list the Python files and summarize what they do"
+uv run coding-agent-quickstart -- --dir ../some-project --yes
+uv run coding-agent-quickstart --model-alias qwen2.5-coder-7b   # bigger/slower, better tool-calling
+```
+
+This is `coding-agent-setup-llama-cpp` + `coding-agent-download-model` +
+starting `llama-server` + `coding-agent --base-url ...`, wired together
+(see "Running against a local model" and "Running against llama.cpp"
+below for what each of those pieces does on its own, and for other local
+servers -- Ollama, LM Studio, vLLM -- this quickstart doesn't cover). The
+llama-server process it starts is stopped automatically when you exit.
+Verified for real, repeatedly, including the from-scratch path (delete
+`vendor/` and `models/` and it rebuilds/redownloads both) and the fast
+path (everything already present).
+
 ## Run
+
+Using Claude or another hosted API instead of a local model:
 
 ```bash
 export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY for an openai: model
@@ -53,6 +87,10 @@ a coder-tuned model in the 7B+ range (e.g. `qwen2.5-coder`, `llama3.1`) tends
 to do noticeably better at this than a generic chat model.
 
 #### Verified with llama.cpp's own server
+
+`uv run coding-agent-quickstart` (above) does all of this for you in one
+command. The rest of this section is what it's doing under the hood, for
+when you want more control over any individual step.
 
 This was tested end-to-end (write/edit files, run shell commands) with
 llama.cpp's native `llama-server` and `Qwen2.5-Coder-3B-Instruct-GGUF`.
@@ -345,6 +383,7 @@ coding_agent/
   cli.py               argparse entry point: one-shot run or interactive REPL (readline editing/history)
   download_model.py    coding-agent-download-model: fetches a GGUF into models/
   setup_llama_cpp.py   coding-agent-setup-llama-cpp: clones+builds llama-server into vendor/
+  quickstart.py        coding-agent-quickstart: wires the above two + starting the server + coding-agent into one command
 ```
 
 pydantic-ai's `Agent` already provides the ReAct loop (call the model, run
@@ -387,11 +426,12 @@ boolean-coercion edge case) against real temp `SKILL.md` files,
 the REPL history persistence round-trip (the readline editing itself was
 verified separately, driving the real REPL inside a pty, since it needs an
 actual terminal -- not part of the automated suite),
-`tests/test_download_model.py`/`tests/test_setup_llama_cpp.py` cover those
-two scripts' pure logic and early-exit paths (not an actual download/clone/
-build, which `coding-agent-download-model`/`coding-agent-setup-llama-cpp`
-were instead run for real, once, to verify end-to-end — see git history),
-and `tests/test_agent.py` drives the real `Agent` loop with pydantic-ai's
+`tests/test_download_model.py`/`tests/test_setup_llama_cpp.py`/
+`tests/test_quickstart.py` cover those scripts' pure logic and early-exit
+paths (not an actual download/clone/build/server-start, which
+`coding-agent-download-model`/`coding-agent-setup-llama-cpp`/
+`coding-agent-quickstart` were instead run for real, repeatedly, to verify
+end-to-end — see git history), and `tests/test_agent.py` drives the real `Agent` loop with pydantic-ai's
 `FunctionModel` — a scripted fake model — so the agentic loop (tool
 dispatch, confirmation, history resumption, skill loading, `allowed-tools`
 gating) is verified without any network call or API key.
