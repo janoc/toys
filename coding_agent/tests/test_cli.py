@@ -180,3 +180,40 @@ def test_run_and_save_expands_slash_command_before_sending_to_the_model(tmp_path
     _run_and_save(agent, deps, "/review-and-refactor", [], "default")
 
     assert any("use_skill" in p and "review-and-refactor" in p for p in seen_prompts)
+
+
+def test_main_one_shot_reports_tool_retry_exhaustion_without_a_traceback(tmp_path, monkeypatch, capsys):
+    """Regression: the one-shot ("coding-agent 'prompt'") path had no error
+    handling around run_sync, unlike the REPL loop below it in main() -- a
+    tool that exceeds its retry limit (e.g. a model repeatedly getting
+    edit_file's old_string wrong, as happened for real against a small
+    local model) crashed the whole process with a raw traceback instead of
+    a clean error message."""
+    (tmp_path / "x.txt").write_text("something else")
+
+    async def stream_fn(messages, info):
+        yield {
+            0: DeltaToolCall(
+                name="edit_file",
+                json_args=json.dumps({"path": "x.txt", "old_string": "nope", "new_string": "y"}),
+            )
+        }
+
+    agent = build_agent(model=FunctionModel(stream_function=stream_fn))
+    monkeypatch.setattr(cli, "build_agent", lambda model: agent)
+    monkeypatch.setattr(cli, "save_history", lambda session, history: None)
+
+    exit_code = cli.main(
+        [
+            "--dir", str(tmp_path),
+            "--skills-dir", str(tmp_path / "no-skills"),
+            "--yes",
+            "--new",
+            "fix the file",
+        ]
+    )
+
+    assert exit_code == 1
+    err = capsys.readouterr().err
+    assert "error:" in err
+    assert "Traceback" not in err

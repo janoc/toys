@@ -140,7 +140,14 @@ def main(argv: list[str] | None = None) -> int:
     history = [] if args.new else load_history(args.session)
 
     if args.prompt:
-        _run_and_save(agent, deps, args.prompt, history, args.session)
+        try:
+            _run_and_save(agent, deps, args.prompt, history, args.session)
+        except Exception as exc:  # noqa: BLE001 -- a bug in a tool, the model
+            # exceeding a retry limit, etc. should produce a clean error
+            # message, not a raw traceback (the REPL loop below already
+            # does this; a one-shot run was missing the same handling).
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
         return 0
 
     model_label = f"{args.model} @ {args.base_url}" if args.base_url else args.model
