@@ -30,18 +30,30 @@ The Linux path (bubblewrap) is exercised by tests. The macOS path
 (sandbox-exec) is implemented from documented Seatbelt syntax but has not
 been run against a real macOS sandbox-exec in development of this project;
 treat it as best-effort.
+
+bubblewrap can be installed but still unable to actually create the
+namespaces it needs -- e.g. inside a plain `docker run` with no extra
+capabilities (see the README's "Running in Docker" section: it needs
+`--cap-add SYS_ADMIN --security-opt seccomp=unconfined` to work there).
+Checking only `shutil.which("bwrap")` would wrap the command in a doomed
+bwrap invocation that fails outright -- the user's command never runs at
+all -- instead of the intended graceful "no sandbox tool available, run
+unsandboxed with a warning" fallback. _bubblewrap_works() probes this for
+real (once per process) so that fallback actually triggers.
 """
 
 from __future__ import annotations
 
+import functools
 import platform
 import shutil
+import subprocess
 from pathlib import Path
 
 
 def wrap_command(command: str, working_dir: Path) -> list[str] | None:
     """Return argv that runs `command` (via `sh -c`) sandboxed to working_dir,
-    or None if no sandboxing tool is available on this platform."""
+    or None if no *working* sandboxing tool is available on this platform."""
     system = platform.system()
     if system == "Linux":
         return _bubblewrap_argv(command, working_dir)
@@ -50,9 +62,24 @@ def wrap_command(command: str, working_dir: Path) -> list[str] | None:
     return None
 
 
+@functools.lru_cache(maxsize=1)
+def _bubblewrap_works(bwrap: str) -> bool:
+    """Whether `bwrap` can actually create the namespaces it needs here,
+    not just whether the binary exists -- see the module docstring."""
+    try:
+        probe = subprocess.run(
+            [bwrap, "--ro-bind", "/", "/", "--unshare-pid", "--dev", "/dev", "true"],
+            capture_output=True,
+            timeout=5,
+        )
+    except OSError:
+        return False
+    return probe.returncode == 0
+
+
 def _bubblewrap_argv(command: str, working_dir: Path) -> list[str] | None:
     bwrap = shutil.which("bwrap")
-    if bwrap is None:
+    if bwrap is None or not _bubblewrap_works(bwrap):
         return None
 
     work = str(working_dir.resolve())

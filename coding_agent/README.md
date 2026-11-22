@@ -250,10 +250,82 @@ Skills live outside `--dir`'s sandbox — `--skills-dir` is a separate,
 explicitly user-configured location, not subject to the file-tool or
 shell-sandbox boundary described above.
 
+## Running in Docker
+
+```bash
+docker build -t coding-agent .
+
+docker run --rm -it \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/some-project":/workspace \
+  coding-agent "list the Python files and summarize what they do"
+```
+
+The image is `ubuntu:24.04` + Python 3.12 (Ubuntu's own, not a separate
+download) + `uv`, with `bubblewrap`, `git` and `ca-certificates` installed.
+`ENTRYPOINT` is `coding-agent --dir /workspace`, so:
+
+- **Mount your project at `/workspace`** (`-v "$PWD/some-project":/workspace`)
+  — that's the sandbox root inside the container, same as `--dir` outside one.
+- **Pass API keys as environment variables**, never bake them into the
+  image: `-e ANTHROPIC_API_KEY` (reads it from your shell's own env) or
+  `-e ANTHROPIC_API_KEY=sk-...`.
+- **Session history** (`--session`) lives under `$HOME/.coding_agent` inside
+  the container (`$HOME` is `/root`, since the image runs as root) — mount
+  that too (`-v coding-agent-sessions:/root/.coding_agent`) if you want it to
+  survive `--rm`.
+- **Skills** (`--skills-dir`, default `~/.claude/skills`): mount your real
+  one read-only, e.g. `-v ~/.claude/skills:/root/.claude/skills:ro`.
+- Extra CLI args go after the image name, same as the bare `coding-agent`
+  command (e.g. `coding-agent --model openai:gpt-5 "..."` becomes
+  `docker run ... coding-agent --model openai:gpt-5 "..."`).
+
+**A local model server** (Ollama, llama.cpp's own `llama-server`, ...)
+running on your host isn't reachable at `127.0.0.1` from inside the
+container by default — that's the container's own loopback, not the
+host's. Either run the container with `--network host` (Linux; simplest:
+then `127.0.0.1:PORT` means what you'd expect) or, on Docker
+Desktop (macOS/Windows), use `http://host.docker.internal:PORT` in place
+of `127.0.0.1:PORT` for `--base-url`/`OLLAMA_BASE_URL`.
+
+**`run_shell`'s OS sandbox (bubblewrap) needs extra flags to actually work
+inside a container.** `bwrap` is installed, but Docker's default seccomp
+profile blocks the namespace creation it needs — `shutil.which("bwrap")`
+would find the binary, but it would fail at runtime. This project checks
+for that (see `sandbox.py`'s `_bubblewrap_works`), so a plain `docker run`
+with no extra flags correctly falls back to the documented "no sandbox
+tool available, run unsandboxed with a warning" behavior rather than
+failing outright — the agent still works, just without bubblewrap's extra
+write-confinement guarantee on top of Docker's own container boundary. To
+get the real bubblewrap sandboxing *inside* the container too, add:
+
+```bash
+docker run --rm -it \
+  --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/some-project":/workspace \
+  coding-agent "..."
+```
+
+`seccomp=unconfined` is a real loosening of the container's own isolation
+from the host (it disables syscall filtering entirely, not just the one or
+two syscalls bubblewrap needs) in exchange for being able to nest a second
+sandbox inside the first — a known, inherent tension with nested
+sandboxing in general, not something this project's own code can route
+around. If that tradeoff isn't worth it for your use case, the default
+(no extra flags) is a reasonable choice too: you're relying on Docker's
+own container boundary instead of bubblewrap's tighter, path-scoped one.
+
+This was all verified for real in this project's own development
+(built the image, ran it both with and without those flags, against a real
+local model server on the host, with a real file write landing in the
+host-mounted `/workspace`) -- not just reasoned about.
+
 ## Architecture
 
 ```
 coding_agent/
+  Dockerfile           see "Running in Docker"
   deps.py              AgentDeps: sandbox root + confirm() hook + skills/active_skill, shared path_is_within()
   tools.py             read_file, write_file, edit_file, list_dir, search_files, run_shell,
                        list_skills, use_skill, list_skill_files, read_skill_file
@@ -290,11 +362,17 @@ surfacing some other way still doesn't kill the whole interactive session.
 uv run pytest
 ```
 
-Tests run fully offline (no network, no API key, no container runtime):
-`tests/test_tools.py` exercises the tools directly against a throwaway
-`RunContext` — including the sandbox tests, which run real `bwrap`/
-`sandbox-exec` subprocesses and are skipped automatically on a host with
-neither — `tests/test_skills.py` exercises skill discovery/parsing
+Tests run fully offline (no network, no API key, no Docker/container
+runtime of their own): `tests/test_tools.py` exercises the tools directly
+against a throwaway `RunContext` — including the sandbox tests, which run
+real `bwrap`/`sandbox-exec` subprocesses and are skipped automatically on a
+host with neither — `tests/test_sandbox.py` covers `sandbox.py`'s own
+logic, including the regression this project hit running inside Docker:
+`bwrap` can be installed but still unable to create namespaces (e.g. no
+extra capabilities granted to the container), which used to be
+misdetected as "available" and fail outright instead of falling back to
+the documented unsandboxed-with-warning behavior. `tests/test_skills.py`
+exercises skill discovery/parsing
 (including namespacing, `allowed-tools`, CRLF, and the YAML
 boolean-coercion edge case) against real temp `SKILL.md` files,
 `tests/test_cli.py` covers the confirmation prompt and argument parsing,
