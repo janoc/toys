@@ -10,6 +10,8 @@ dependencies = [
 
 [project.scripts]
 coding-agent = "coding_agent.cli:main"
+coding-agent-download-model = "coding_agent.download_model:main"
+coding-agent-setup-llama-cpp = "coding_agent.setup_llama_cpp:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -22,3 +24,9 @@ packages = ["coding_agent"]
 dev = [
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+# Scope test discovery to this project's own tests -- without this, pytest
+# also crawls into vendor/llama.cpp's own test suite (see
+# coding-agent-setup-llama-cpp) and fails on its unrelated dependencies.
+testpaths = ["tests"]

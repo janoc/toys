@@ -20,6 +20,14 @@ uv run coding-agent "list the Python files and summarize what they do"
 uv run coding-agent --model openai:gpt-5 --dir ../some/project
 ```
 
+The REPL has ordinary shell-style line editing and history (arrow keys,
+Ctrl-A/E, etc., via the standard library's `readline`) — Up/Down recalls
+previous prompts, and that history persists across runs in
+`~/.coding_agent/repl_history` (distinct from `--session`'s conversation
+history; one shared input history across all sessions, like a shell's).
+Where `readline` isn't available (e.g. a stock Windows Python), `input()`
+still works, just without editing/recall.
+
 ### Running against a local model
 
 No API key or external network needed — point the agent at a local model
@@ -47,26 +55,45 @@ to do noticeably better at this than a generic chat model.
 #### Verified with llama.cpp's own server
 
 This was tested end-to-end (write/edit files, run shell commands) with
-llama.cpp's native `llama-server` and `Qwen2.5-Coder-3B-Instruct-GGUF`:
+llama.cpp's native `llama-server` and `Qwen2.5-Coder-3B-Instruct-GGUF`.
+Two helper scripts handle the setup so getting there is just:
 
 ```bash
-git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
-cmake -B llama.cpp/build -S llama.cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build llama.cpp/build --target llama-server -j4
+uv run coding-agent-setup-llama-cpp          # clone + build llama-server, once
+uv run coding-agent-download-model qwen2.5-coder-3b   # -> models/qwen2.5-coder-3b-instruct-q4_k_m.gguf
+```
 
-llama.cpp/build/bin/llama-server \
-  --model qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+Then start the server and point the agent at it (the second command above
+prints these two lines with the exact path filled in, so you can just copy
+them):
+
+```bash
+vendor/llama.cpp/build/bin/llama-server \
+  --model models/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
   --jinja --ctx-size 8192 --host 127.0.0.1 --port 8081
 
-uv run coding-agent --model qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+uv run coding-agent --model models/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
   --base-url http://127.0.0.1:8081/v1
 ```
 
-`--jinja` is required — it tells `llama-server` to render prompts (and parse
-tool calls out of the model's reply) using the chat template embedded in the
-GGUF, rather than treating the model as plain-text chat.
+`coding-agent-setup-llama-cpp` clones llama.cpp into `vendor/llama.cpp` and
+builds just the `llama-server` target there (needs `git`, `cmake` and a C++
+toolchain already on your system — it doesn't install those). It's pinned
+to a specific tag rather than `main` — see why in the bugs below — and is a
+no-op if `vendor/llama.cpp/build/bin/llama-server` already exists (remove
+that directory to rebuild against a different `--tag`).
+`coding-agent-download-model` downloads a known small/medium
+Qwen2.5-Coder GGUF (`--list` to see the aliases, or `--repo`/`--file` for
+any other Hugging Face GGUF repo) into `models/`, skipping the download if
+it's already there. Neither `models/` nor `vendor/` is committed to this
+repo (see `.gitignore`) — each developer builds/downloads their own copy.
 
-Two real bugs surfaced while verifying this, worth knowing about if a local
+`--jinja` is required when starting `llama-server` yourself — it tells it
+to render prompts (and parse tool calls out of the model's reply) using the
+chat template embedded in the GGUF, rather than treating the model as
+plain-text chat.
+
+Two real bugs surfaced while building this, worth knowing about if a local
 server's tool calls don't seem to actually do anything (the model's JSON
 shows up as plain text in the final answer instead of a tool invocation):
 
@@ -76,11 +103,12 @@ shows up as plain text in the final answer instead of a tool invocation):
   returns a `tool_calls` response — don't use it for this.
 - The very latest llama.cpp (built from `main`) doesn't yet recognize
   Qwen2.5's `<tool_call>` chat template for tool-call extraction and silently
-  falls back to plain text. Building from an established release tag (this
-  was verified against `b6500`) fixes it. Check what a server actually
-  returns with `curl http://127.0.0.1:PORT/props` — look at
-  `default_generation_settings.params.chat_format`; `"Content-only"` means
-  tool calls won't be parsed no matter what you send it.
+  falls back to plain text. Building from an established release tag fixes
+  it — `coding-agent-setup-llama-cpp` defaults to `b6500`, the one this was
+  verified against, rather than `main`, for exactly this reason. Check what
+  a server actually returns with `curl http://127.0.0.1:PORT/props` — look
+  at `default_generation_settings.params.chat_format`; `"Content-only"`
+  means tool calls won't be parsed no matter what you send it.
 
 Flags:
 
@@ -230,19 +258,93 @@ Skills live outside `--dir`'s sandbox — `--skills-dir` is a separate,
 explicitly user-configured location, not subject to the file-tool or
 shell-sandbox boundary described above.
 
+## Running in Docker
+
+```bash
+docker build -t coding-agent .
+
+docker run --rm -it \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/some-project":/workspace \
+  coding-agent "list the Python files and summarize what they do"
+```
+
+The image is `ubuntu:24.04` + Python 3.12 (Ubuntu's own, not a separate
+download) + `uv`, with `bubblewrap`, `git` and `ca-certificates` installed.
+`ENTRYPOINT` is `coding-agent --dir /workspace`, so:
+
+- **Mount your project at `/workspace`** (`-v "$PWD/some-project":/workspace`)
+  — that's the sandbox root inside the container, same as `--dir` outside one.
+- **Pass API keys as environment variables**, never bake them into the
+  image: `-e ANTHROPIC_API_KEY` (reads it from your shell's own env) or
+  `-e ANTHROPIC_API_KEY=sk-...`.
+- **Session history** (`--session`) lives under `$HOME/.coding_agent` inside
+  the container (`$HOME` is `/root`, since the image runs as root) — mount
+  that too (`-v coding-agent-sessions:/root/.coding_agent`) if you want it to
+  survive `--rm`.
+- **Skills** (`--skills-dir`, default `~/.claude/skills`): mount your real
+  one read-only, e.g. `-v ~/.claude/skills:/root/.claude/skills:ro`.
+- Extra CLI args go after the image name, same as the bare `coding-agent`
+  command (e.g. `coding-agent --model openai:gpt-5 "..."` becomes
+  `docker run ... coding-agent --model openai:gpt-5 "..."`).
+
+**A local model server** (Ollama, llama.cpp's own `llama-server`, ...)
+running on your host isn't reachable at `127.0.0.1` from inside the
+container by default — that's the container's own loopback, not the
+host's. Either run the container with `--network host` (Linux; simplest:
+then `127.0.0.1:PORT` means what you'd expect) or, on Docker
+Desktop (macOS/Windows), use `http://host.docker.internal:PORT` in place
+of `127.0.0.1:PORT` for `--base-url`/`OLLAMA_BASE_URL`.
+
+**`run_shell`'s OS sandbox (bubblewrap) needs extra flags to actually work
+inside a container.** `bwrap` is installed, but Docker's default seccomp
+profile blocks the namespace creation it needs — `shutil.which("bwrap")`
+would find the binary, but it would fail at runtime. This project checks
+for that (see `sandbox.py`'s `_bubblewrap_works`), so a plain `docker run`
+with no extra flags correctly falls back to the documented "no sandbox
+tool available, run unsandboxed with a warning" behavior rather than
+failing outright — the agent still works, just without bubblewrap's extra
+write-confinement guarantee on top of Docker's own container boundary. To
+get the real bubblewrap sandboxing *inside* the container too, add:
+
+```bash
+docker run --rm -it \
+  --cap-add SYS_ADMIN --security-opt seccomp=unconfined \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/some-project":/workspace \
+  coding-agent "..."
+```
+
+`seccomp=unconfined` is a real loosening of the container's own isolation
+from the host (it disables syscall filtering entirely, not just the one or
+two syscalls bubblewrap needs) in exchange for being able to nest a second
+sandbox inside the first — a known, inherent tension with nested
+sandboxing in general, not something this project's own code can route
+around. If that tradeoff isn't worth it for your use case, the default
+(no extra flags) is a reasonable choice too: you're relying on Docker's
+own container boundary instead of bubblewrap's tighter, path-scoped one.
+
+This was all verified for real in this project's own development
+(built the image, ran it both with and without those flags, against a real
+local model server on the host, with a real file write landing in the
+host-mounted `/workspace`) -- not just reasoned about.
+
 ## Architecture
 
 ```
 coding_agent/
-  deps.py         AgentDeps: sandbox root + confirm() hook + skills/active_skill, shared path_is_within()
-  tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell,
-                  list_skills, use_skill, list_skill_files, read_skill_file
-  sandbox.py      wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
-  skills.py       discover_skills(): scans a directory for (optionally namespaced) SKILL.md files
-  models.py       resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
-  agent.py        build_agent(model) -> pydantic_ai.Agent; also the allowed-tools gating hook
-  persistence.py  save/load conversation history (JSON) so sessions can be resumed
-  cli.py          argparse entry point: one-shot run or interactive REPL
+  Dockerfile           see "Running in Docker"
+  deps.py              AgentDeps: sandbox root + confirm() hook + skills/active_skill, shared path_is_within()
+  tools.py             read_file, write_file, edit_file, list_dir, search_files, run_shell,
+                       list_skills, use_skill, list_skill_files, read_skill_file
+  sandbox.py           wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
+  skills.py            discover_skills(): scans a directory for (optionally namespaced) SKILL.md files
+  models.py            resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
+  agent.py             build_agent(model) -> pydantic_ai.Agent; also the allowed-tools gating hook
+  persistence.py       save/load conversation history (JSON) so sessions can be resumed
+  cli.py               argparse entry point: one-shot run or interactive REPL (readline editing/history)
+  download_model.py    coding-agent-download-model: fetches a GGUF into models/
+  setup_llama_cpp.py   coding-agent-setup-llama-cpp: clones+builds llama-server into vendor/
 ```
 
 pydantic-ai's `Agent` already provides the ReAct loop (call the model, run
@@ -268,14 +370,27 @@ surfacing some other way still doesn't kill the whole interactive session.
 uv run pytest
 ```
 
-Tests run fully offline (no network, no API key, no container runtime):
-`tests/test_tools.py` exercises the tools directly against a throwaway
-`RunContext` — including the sandbox tests, which run real `bwrap`/
-`sandbox-exec` subprocesses and are skipped automatically on a host with
-neither — `tests/test_skills.py` exercises skill discovery/parsing
+Tests run fully offline (no network, no API key, no Docker/container
+runtime of their own): `tests/test_tools.py` exercises the tools directly
+against a throwaway `RunContext` — including the sandbox tests, which run
+real `bwrap`/`sandbox-exec` subprocesses and are skipped automatically on a
+host with neither — `tests/test_sandbox.py` covers `sandbox.py`'s own
+logic, including the regression this project hit running inside Docker:
+`bwrap` can be installed but still unable to create namespaces (e.g. no
+extra capabilities granted to the container), which used to be
+misdetected as "available" and fail outright instead of falling back to
+the documented unsandboxed-with-warning behavior. `tests/test_skills.py`
+exercises skill discovery/parsing
 (including namespacing, `allowed-tools`, CRLF, and the YAML
 boolean-coercion edge case) against real temp `SKILL.md` files,
-`tests/test_cli.py` covers the confirmation prompt and argument parsing,
+`tests/test_cli.py` covers the confirmation prompt, argument parsing, and
+the REPL history persistence round-trip (the readline editing itself was
+verified separately, driving the real REPL inside a pty, since it needs an
+actual terminal -- not part of the automated suite),
+`tests/test_download_model.py`/`tests/test_setup_llama_cpp.py` cover those
+two scripts' pure logic and early-exit paths (not an actual download/clone/
+build, which `coding-agent-download-model`/`coding-agent-setup-llama-cpp`
+were instead run for real, once, to verify end-to-end — see git history),
 and `tests/test_agent.py` drives the real `Agent` loop with pydantic-ai's
 `FunctionModel` — a scripted fake model — so the agentic loop (tool
 dispatch, confirmation, history resumption, skill loading, `allowed-tools`

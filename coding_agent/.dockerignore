@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Vendored/downloaded artifacts -- never baked into the image; mount at
+# runtime instead (see README's "Running in Docker" section).
+vendor/
+models/
+
+# Local session history/git metadata have no business in the image either.
+.git/
+.gitignore

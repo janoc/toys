@@ -6,6 +6,11 @@ import argparse
 import sys
 from pathlib import Path
 
+try:
+    import readline
+except ImportError:  # pragma: no cover - stdlib readline isn't available on stock Windows Python
+    readline = None
+
 from .agent import DEFAULT_MODEL, build_agent
 from .deps import AgentDeps
 from .models import resolve_model
@@ -13,6 +18,37 @@ from .persistence import list_sessions, load_history, save_history
 from .skills import discover_skills
 
 DEFAULT_SKILLS_DIR = Path.home() / ".claude" / "skills"
+
+# REPL input (command-line editing/recall) history -- distinct from the
+# conversation history in persistence.py. One shared file across sessions,
+# like an ordinary shell's history, not scoped per --session.
+REPL_HISTORY_FILE = Path.home() / ".coding_agent" / "repl_history"
+REPL_HISTORY_MAX_ENTRIES = 1000
+
+
+def _load_repl_history() -> None:
+    """Enable readline-backed line editing (arrow keys, Ctrl-A/E, etc.) and
+    load the persisted REPL input history, if any. A no-op where readline
+    isn't available (input() still works, just without editing/history)."""
+    if readline is None:
+        return
+    readline.set_history_length(REPL_HISTORY_MAX_ENTRIES)
+    try:
+        readline.read_history_file(REPL_HISTORY_FILE)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        print(f"warning: couldn't load REPL history: {exc}", file=sys.stderr)
+
+
+def _save_repl_history() -> None:
+    if readline is None:
+        return
+    try:
+        REPL_HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        readline.write_history_file(REPL_HISTORY_FILE)
+    except OSError as exc:
+        print(f"warning: couldn't save REPL history: {exc}", file=sys.stderr)
 
 
 def make_confirm(auto_approve: bool):
@@ -111,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         f"session={args.session} skills={len(skills)}"
     )
     print("Type 'exit' or Ctrl-D to quit.\n")
+    _load_repl_history()
     while True:
         try:
             user_input = input("> ").strip()
@@ -128,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
             # interactive session; that turn's history is simply not saved.
             print(f"error: {exc}", file=sys.stderr)
 
+    _save_repl_history()
     return 0
 
 
