@@ -47,16 +47,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", "-j", type=int, default=None, help="Parallel build jobs (default: all CPUs)")
     args = parser.parse_args(argv)
 
-    for tool in ("git", "cmake"):
-        if shutil.which(tool) is None:
-            print(f"error: '{tool}' not found on PATH; install it and re-run.", file=sys.stderr)
-            return 1
-
     binary = VENDOR_DIR / "build" / "bin" / "llama-server"
     if binary.exists():
         print(f"Already built: {binary}")
         print(f"For a different --tag, remove {VENDOR_DIR} first and re-run.")
         return 0
+
+    for tool in ("git", "cmake"):
+        if shutil.which(tool) is None:
+            print(f"error: '{tool}' not found on PATH; install it and re-run.", file=sys.stderr)
+            return 1
 
     if VENDOR_DIR.exists():
         print(f"{VENDOR_DIR} already exists; building from its current checkout (not re-cloning).")

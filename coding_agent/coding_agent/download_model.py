@@ -17,7 +17,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from coding_agent.setup_llama_cpp import VENDOR_DIR
+
 MODELS_DIR = Path("models")
+LLAMA_SERVER_BINARY = VENDOR_DIR / "build" / "bin" / "llama-server"
 
 # Small/medium Qwen2.5-Coder GGUF quantizations: a good fit for this agent's
 # tool-calling needs on CPU. See README's "Running against llama.cpp".
@@ -108,14 +111,18 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         dest = download(repo, filename, force=args.force)
-    except urllib.error.HTTPError as exc:
+    except urllib.error.URLError as exc:
+        # HTTPError (bad repo/filename -> 404, etc.) is a URLError subclass;
+        # catching the base class also covers connection/DNS/SSL failures
+        # (no internet, typo'd host, ...), which otherwise crashed with a
+        # raw traceback instead of this clean message.
         print(f"error: download failed: {exc}", file=sys.stderr)
         return 1
 
     print(
         "\nNext steps:\n"
         "  uv run coding-agent-setup-llama-cpp   # once, if you haven't already\n"
-        f"  vendor/llama.cpp/build/bin/llama-server --model {dest} --jinja "
+        f"  {LLAMA_SERVER_BINARY} --model {dest} --jinja "
         "--ctx-size 8192 --host 127.0.0.1 --port 8081\n"
         f"  uv run coding-agent --model {dest} --base-url http://127.0.0.1:8081/v1\n"
     )
