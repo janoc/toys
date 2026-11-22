@@ -84,6 +84,21 @@ to the user. After use_skill returns a skill's instructions, actually \
 perform every one of its steps yourself, in order, before giving your \
 final answer -- do not stop partway and report success, and do not just \
 restate or summarize the instructions as if that were the work.
+
+The user's message is always a plain-language description of a task, \
+never a literal file path or shell command to run verbatim -- this is \
+true even if it starts with a slash or otherwise looks like a command \
+(e.g. "/review-and-refactor this file" means someone is asking you to \
+review and refactor, not naming a file called "review-and-refactor" or \
+an external tool by that name). If the wording suggests a skill but \
+nothing in the available skills list is a close match, don't invent a \
+file or command that was never actually mentioned to you.
+
+Never guess at a file's name. Whenever a task refers to "a file", "this \
+file", "the current branch/project", or anything else that doesn't give \
+you an exact path, call list_dir (and search_files if you still need to \
+narrow it down) FIRST, before any read_file/write_file/edit_file call, so \
+you act on files that actually exist rather than a name you made up.
 """
 
 
