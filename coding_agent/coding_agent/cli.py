@@ -11,6 +11,8 @@ try:
 except ImportError:  # pragma: no cover - stdlib readline isn't available on stock Windows Python
     readline = None
 
+from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
+
 from .agent import DEFAULT_MODEL, build_agent
 from .deps import AgentDeps
 from .models import resolve_model
@@ -169,8 +171,33 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+_CLEAR_LINE = "\r" + " " * 60 + "\r"
+
+
+async def _report_progress(ctx, events) -> None:
+    """Printed live while a turn runs, so a slow model (a big local model
+    on CPU, a slow API, a long-running tool call) doesn't look hung -- the
+    only feedback without this is the final answer, however long that takes.
+
+    pydantic-ai calls this fresh for each model request within a turn (one
+    tool-calling round trip can involve several), not once for the whole
+    turn -- so it only reacts to the specific events that actually change
+    what's happening, rather than unconditionally re-printing "thinking..."
+    on every invocation regardless of whether anything changed.
+    """
+    async for event in events:
+        if isinstance(event, FunctionToolCallEvent):
+            print(f"{_CLEAR_LINE}  -> running {event.part.tool_name}...", end="", flush=True)
+        elif isinstance(event, FunctionToolResultEvent):
+            print(f"{_CLEAR_LINE}  thinking...", end="", flush=True)
+
+
 def _run_and_save(agent, deps: AgentDeps, prompt: str, history: list, session: str) -> list:
-    result = agent.run_sync(prompt, deps=deps, message_history=history)
+    print("  thinking...", end="", flush=True)
+    result = agent.run_sync(
+        prompt, deps=deps, message_history=history, event_stream_handler=_report_progress
+    )
+    print(_CLEAR_LINE, end="")
     print(result.output)
     history = result.all_messages()
     save_history(session, history)

@@ -47,7 +47,8 @@ def _wait_until_ready(host: str, port: int, timeout: float) -> bool:
     probe_body = json.dumps(
         {"messages": [{"role": "user", "content": "hi"}], "max_tokens": 1}
     ).encode()
-    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    deadline = start + timeout
     while time.monotonic() < deadline:
         try:
             request = urllib.request.Request(
@@ -58,10 +59,16 @@ def _wait_until_ready(host: str, port: int, timeout: float) -> bool:
             )
             with urllib.request.urlopen(request, timeout=10) as response:
                 if response.status == 200:
+                    print(f"\r  model loaded ({time.monotonic() - start:.0f}s)" + " " * 20)
                     return True
         except (urllib.error.URLError, OSError):
             pass
+        # Loading a multi-GB model into RAM genuinely takes a while with no
+        # other sign of progress from the server itself; without this, a
+        # long wait here looks indistinguishable from a hang.
+        print(f"\r  waiting for the model to finish loading... ({time.monotonic() - start:.0f}s)", end="", flush=True)
         time.sleep(1)
+    print()
     return False
 
 

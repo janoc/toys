@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import pydantic_ai
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.models import KnownModelName, Model
 from pydantic_ai.tools import ToolDefinition
 
 from .deps import AgentDeps
 from .tools import ALL_TOOLS
+
+# This project owns its own CLI output; pydantic-ai's first-run banner
+# (ASCII art + an observability plug) would otherwise print ahead of the
+# REPL's own banner on every fresh process. Setting this here, at import
+# time, covers every entry point that builds an agent through
+# build_agent() below (cli.py, quickstart.py, tests) without each of them
+# having to remember to set PYDANTIC_AI_NO_BANNER themselves.
+pydantic_ai.BANNER_ENABLED = False
 
 DEFAULT_MODEL = "anthropic:claude-sonnet-5-5"
 

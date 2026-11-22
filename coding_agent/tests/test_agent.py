@@ -4,11 +4,21 @@ call or API key."""
 
 from __future__ import annotations
 
+import pydantic_ai
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from coding_agent.agent import build_agent
 from coding_agent.deps import AgentDeps
 from coding_agent.skills import Skill
+
+
+def test_importing_agent_disables_pydantic_ai_banner():
+    """coding_agent.agent sets this at import time so every entry point that
+    builds an agent through it (cli.py, quickstart.py) is covered without
+    each of them having to remember to set PYDANTIC_AI_NO_BANNER themselves.
+    (pytest's own PYTEST_VERSION env var would suppress the banner here too,
+    so this checks the actual mechanism, not just that none got printed.)"""
+    assert pydantic_ai.BANNER_ENABLED is False
 
 
 def scripted_model(steps):

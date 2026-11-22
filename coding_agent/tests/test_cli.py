@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import builtins
+import json
 
 import pytest
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 import coding_agent.cli as cli
-from coding_agent.cli import make_confirm, parse_args
+from coding_agent.agent import build_agent
+from coding_agent.cli import _run_and_save, make_confirm, parse_args
+from coding_agent.deps import AgentDeps
 
 
 def test_make_confirm_auto_approve_always_true():
@@ -83,3 +87,32 @@ def test_repl_history_functions_are_noop_without_readline(monkeypatch):
 
     cli._load_repl_history()  # must not raise
     cli._save_repl_history()  # must not raise
+
+
+def test_run_and_save_reports_progress_without_redundant_reprints(tmp_path, capsys, monkeypatch):
+    """event_stream_handler feedback (regression): the handler is invoked
+    fresh for each model-request step within a turn, not once per turn, so a
+    naive implementation that unconditionally prints "thinking..." on every
+    invocation produces redundant back-to-back reprints instead of a clean
+    thinking -> running tool -> thinking -> done transition."""
+    monkeypatch.setattr(cli, "save_history", lambda session, history: None)
+
+    steps = iter(
+        [
+            {0: DeltaToolCall(name="write_file", json_args=json.dumps({"path": "x.txt", "content": "hi"}))},
+            "Done.",
+        ]
+    )
+
+    async def stream_fn(messages, info):
+        yield next(steps)
+
+    agent = build_agent(model=FunctionModel(stream_function=stream_fn))
+    deps = AgentDeps(working_dir=tmp_path)
+
+    _run_and_save(agent, deps, "write a file", [], "default")
+
+    out = capsys.readouterr().out
+    assert out.count("thinking...") == 2  # once before the tool call, once after
+    assert "-> running write_file..." in out
+    assert out.rstrip("\n").endswith("Done.")
