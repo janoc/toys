@@ -47,26 +47,45 @@ to do noticeably better at this than a generic chat model.
 #### Verified with llama.cpp's own server
 
 This was tested end-to-end (write/edit files, run shell commands) with
-llama.cpp's native `llama-server` and `Qwen2.5-Coder-3B-Instruct-GGUF`:
+llama.cpp's native `llama-server` and `Qwen2.5-Coder-3B-Instruct-GGUF`.
+Two helper scripts handle the setup so getting there is just:
 
 ```bash
-git clone --depth 1 https://github.com/ggml-org/llama.cpp.git
-cmake -B llama.cpp/build -S llama.cpp -DCMAKE_BUILD_TYPE=Release
-cmake --build llama.cpp/build --target llama-server -j4
+uv run coding-agent-setup-llama-cpp          # clone + build llama-server, once
+uv run coding-agent-download-model qwen2.5-coder-3b   # -> models/qwen2.5-coder-3b-instruct-q4_k_m.gguf
+```
 
-llama.cpp/build/bin/llama-server \
-  --model qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+Then start the server and point the agent at it (the second command above
+prints these two lines with the exact path filled in, so you can just copy
+them):
+
+```bash
+vendor/llama.cpp/build/bin/llama-server \
+  --model models/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
   --jinja --ctx-size 8192 --host 127.0.0.1 --port 8081
 
-uv run coding-agent --model qwen2.5-coder-3b-instruct-q4_k_m.gguf \
+uv run coding-agent --model models/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
   --base-url http://127.0.0.1:8081/v1
 ```
 
-`--jinja` is required — it tells `llama-server` to render prompts (and parse
-tool calls out of the model's reply) using the chat template embedded in the
-GGUF, rather than treating the model as plain-text chat.
+`coding-agent-setup-llama-cpp` clones llama.cpp into `vendor/llama.cpp` and
+builds just the `llama-server` target there (needs `git`, `cmake` and a C++
+toolchain already on your system — it doesn't install those). It's pinned
+to a specific tag rather than `main` — see why in the bugs below — and is a
+no-op if `vendor/llama.cpp/build/bin/llama-server` already exists (remove
+that directory to rebuild against a different `--tag`).
+`coding-agent-download-model` downloads a known small/medium
+Qwen2.5-Coder GGUF (`--list` to see the aliases, or `--repo`/`--file` for
+any other Hugging Face GGUF repo) into `models/`, skipping the download if
+it's already there. Neither `models/` nor `vendor/` is committed to this
+repo (see `.gitignore`) — each developer builds/downloads their own copy.
 
-Two real bugs surfaced while verifying this, worth knowing about if a local
+`--jinja` is required when starting `llama-server` yourself — it tells it
+to render prompts (and parse tool calls out of the model's reply) using the
+chat template embedded in the GGUF, rather than treating the model as
+plain-text chat.
+
+Two real bugs surfaced while building this, worth knowing about if a local
 server's tool calls don't seem to actually do anything (the model's JSON
 shows up as plain text in the final answer instead of a tool invocation):
 
@@ -76,11 +95,12 @@ shows up as plain text in the final answer instead of a tool invocation):
   returns a `tool_calls` response — don't use it for this.
 - The very latest llama.cpp (built from `main`) doesn't yet recognize
   Qwen2.5's `<tool_call>` chat template for tool-call extraction and silently
-  falls back to plain text. Building from an established release tag (this
-  was verified against `b6500`) fixes it. Check what a server actually
-  returns with `curl http://127.0.0.1:PORT/props` — look at
-  `default_generation_settings.params.chat_format`; `"Content-only"` means
-  tool calls won't be parsed no matter what you send it.
+  falls back to plain text. Building from an established release tag fixes
+  it — `coding-agent-setup-llama-cpp` defaults to `b6500`, the one this was
+  verified against, rather than `main`, for exactly this reason. Check what
+  a server actually returns with `curl http://127.0.0.1:PORT/props` — look
+  at `default_generation_settings.params.chat_format`; `"Content-only"`
+  means tool calls won't be parsed no matter what you send it.
 
 Flags:
 
@@ -234,15 +254,17 @@ shell-sandbox boundary described above.
 
 ```
 coding_agent/
-  deps.py         AgentDeps: sandbox root + confirm() hook + skills/active_skill, shared path_is_within()
-  tools.py        read_file, write_file, edit_file, list_dir, search_files, run_shell,
-                  list_skills, use_skill, list_skill_files, read_skill_file
-  sandbox.py      wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
-  skills.py       discover_skills(): scans a directory for (optionally namespaced) SKILL.md files
-  models.py       resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
-  agent.py        build_agent(model) -> pydantic_ai.Agent; also the allowed-tools gating hook
-  persistence.py  save/load conversation history (JSON) so sessions can be resumed
-  cli.py          argparse entry point: one-shot run or interactive REPL
+  deps.py              AgentDeps: sandbox root + confirm() hook + skills/active_skill, shared path_is_within()
+  tools.py             read_file, write_file, edit_file, list_dir, search_files, run_shell,
+                       list_skills, use_skill, list_skill_files, read_skill_file
+  sandbox.py           wrap_command(): wraps a shell command in bwrap/sandbox-exec for run_shell
+  skills.py            discover_skills(): scans a directory for (optionally namespaced) SKILL.md files
+  models.py            resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
+  agent.py             build_agent(model) -> pydantic_ai.Agent; also the allowed-tools gating hook
+  persistence.py       save/load conversation history (JSON) so sessions can be resumed
+  cli.py               argparse entry point: one-shot run or interactive REPL
+  download_model.py    coding-agent-download-model: fetches a GGUF into models/
+  setup_llama_cpp.py   coding-agent-setup-llama-cpp: clones+builds llama-server into vendor/
 ```
 
 pydantic-ai's `Agent` already provides the ReAct loop (call the model, run
@@ -276,6 +298,10 @@ neither — `tests/test_skills.py` exercises skill discovery/parsing
 (including namespacing, `allowed-tools`, CRLF, and the YAML
 boolean-coercion edge case) against real temp `SKILL.md` files,
 `tests/test_cli.py` covers the confirmation prompt and argument parsing,
+`tests/test_download_model.py`/`tests/test_setup_llama_cpp.py` cover those
+two scripts' pure logic and early-exit paths (not an actual download/clone/
+build, which `coding-agent-download-model`/`coding-agent-setup-llama-cpp`
+were instead run for real, once, to verify end-to-end — see git history),
 and `tests/test_agent.py` drives the real `Agent` loop with pydantic-ai's
 `FunctionModel` — a scripted fake model — so the agentic loop (tool
 dispatch, confirmation, history resumption, skill loading, `allowed-tools`

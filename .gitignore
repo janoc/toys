@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# coding_agent: downloaded GGUF model files and the vendored llama.cpp
+# checkout/build (see coding-agent-download-model / coding-agent-setup-llama-cpp)
+coding_agent/models/
+coding_agent/vendor/
