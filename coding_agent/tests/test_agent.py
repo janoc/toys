@@ -5,7 +5,7 @@ call or API key."""
 from __future__ import annotations
 
 import pydantic_ai
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart, ToolCallPart
 
 from coding_agent.agent import build_agent
 from coding_agent.deps import AgentDeps
@@ -19,6 +19,33 @@ def test_importing_agent_disables_pydantic_ai_banner():
     (pytest's own PYTEST_VERSION env var would suppress the banner here too,
     so this checks the actual mechanism, not just that none got printed.)"""
     assert pydantic_ai.BANNER_ENABLED is False
+
+
+def test_available_skills_are_listed_in_the_system_prompt(tmp_path):
+    """Regression: a weaker model often skips proactively calling
+    list_skills on an ordinary-sounding request, and either hallucinates a
+    tool or never considers skills at all. Putting the skill list directly
+    in the system prompt means it doesn't depend on that discovery step."""
+    skill = Skill(name="greet-user", description="How to greet someone.", path=tmp_path, body="Say hi.")
+    seen_system_text = ""
+
+    def fn(messages, info):
+        nonlocal seen_system_text
+        seen_system_text = "\n".join(
+            part.content
+            for message in messages
+            for part in message.parts
+            if isinstance(part, SystemPromptPart)
+        )
+        return ModelResponse(parts=[TextPart(content="ok")])
+
+    agent = build_agent(model=pydantic_ai.models.function.FunctionModel(fn))
+    deps = AgentDeps(working_dir=tmp_path, skills=[skill])
+
+    agent.run_sync("hello", deps=deps)
+
+    assert "greet-user" in seen_system_text
+    assert "How to greet someone." in seen_system_text
 
 
 def scripted_model(steps):

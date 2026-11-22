@@ -334,7 +334,11 @@ def use_skill(ctx: RunContext[AgentDeps], name: str) -> str:
             "-- plus list_skills/use_skill/list_skill_files/read_skill_file. Other tools are "
             "unavailable until a different skill is activated.)"
         )
-    return f"Skill '{name}' loaded. Follow these instructions:\n\n{skill.body}{note}"
+    return (
+        f"Skill '{name}' loaded. These are steps for you to carry out now, using your "
+        f"other tools, not a description to relay back to the user -- perform every step "
+        f"yourself, in order, before replying:\n\n{skill.body}{note}"
+    )
 
 
 def list_skill_files(ctx: RunContext[AgentDeps], name: str, path: str = ".") -> str:
