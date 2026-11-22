@@ -17,10 +17,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from coding_agent.setup_llama_cpp import VENDOR_DIR
+from coding_agent.setup_llama_cpp import LLAMA_SERVER_BINARY
 
 MODELS_DIR = Path("models")
-LLAMA_SERVER_BINARY = VENDOR_DIR / "build" / "bin" / "llama-server"
 
 # Small/medium Qwen2.5-Coder GGUF quantizations: a good fit for this agent's
 # tool-calling needs on CPU. See README's "Running against llama.cpp".

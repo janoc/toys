@@ -12,6 +12,7 @@ dependencies = [
 coding-agent = "coding_agent.cli:main"
 coding-agent-download-model = "coding_agent.download_model:main"
 coding-agent-setup-llama-cpp = "coding_agent.setup_llama_cpp:main"
+coding-agent-quickstart = "coding_agent.quickstart:main"
 
 [build-system]
 requires = ["hatchling"]
