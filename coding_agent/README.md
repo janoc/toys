@@ -20,6 +20,14 @@ uv run coding-agent "list the Python files and summarize what they do"
 uv run coding-agent --model openai:gpt-5 --dir ../some/project
 ```
 
+The REPL has ordinary shell-style line editing and history (arrow keys,
+Ctrl-A/E, etc., via the standard library's `readline`) — Up/Down recalls
+previous prompts, and that history persists across runs in
+`~/.coding_agent/repl_history` (distinct from `--session`'s conversation
+history; one shared input history across all sessions, like a shell's).
+Where `readline` isn't available (e.g. a stock Windows Python), `input()`
+still works, just without editing/recall.
+
 ### Running against a local model
 
 No API key or external network needed — point the agent at a local model
@@ -334,7 +342,7 @@ coding_agent/
   models.py            resolve_model(): turns --model/--base-url/--api-key into a model pydantic-ai can run
   agent.py             build_agent(model) -> pydantic_ai.Agent; also the allowed-tools gating hook
   persistence.py       save/load conversation history (JSON) so sessions can be resumed
-  cli.py               argparse entry point: one-shot run or interactive REPL
+  cli.py               argparse entry point: one-shot run or interactive REPL (readline editing/history)
   download_model.py    coding-agent-download-model: fetches a GGUF into models/
   setup_llama_cpp.py   coding-agent-setup-llama-cpp: clones+builds llama-server into vendor/
 ```
@@ -375,7 +383,10 @@ the documented unsandboxed-with-warning behavior. `tests/test_skills.py`
 exercises skill discovery/parsing
 (including namespacing, `allowed-tools`, CRLF, and the YAML
 boolean-coercion edge case) against real temp `SKILL.md` files,
-`tests/test_cli.py` covers the confirmation prompt and argument parsing,
+`tests/test_cli.py` covers the confirmation prompt, argument parsing, and
+the REPL history persistence round-trip (the readline editing itself was
+verified separately, driving the real REPL inside a pty, since it needs an
+actual terminal -- not part of the automated suite),
 `tests/test_download_model.py`/`tests/test_setup_llama_cpp.py` cover those
 two scripts' pure logic and early-exit paths (not an actual download/clone/
 build, which `coding-agent-download-model`/`coding-agent-setup-llama-cpp`
