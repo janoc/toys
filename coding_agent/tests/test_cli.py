@@ -8,8 +8,9 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 import coding_agent.cli as cli
 from coding_agent.agent import build_agent
-from coding_agent.cli import _run_and_save, make_confirm, parse_args
+from coding_agent.cli import _expand_slash_command, _run_and_save, make_confirm, parse_args
 from coding_agent.deps import AgentDeps
+from coding_agent.skills import Skill
 
 
 def test_make_confirm_auto_approve_always_true():
@@ -89,6 +90,52 @@ def test_repl_history_functions_are_noop_without_readline(monkeypatch):
     cli._save_repl_history()  # must not raise
 
 
+def _skill(name: str, tmp_path) -> Skill:
+    return Skill(name=name, description="d", path=tmp_path, body="Do the thing.")
+
+
+def test_expand_slash_command_matches_skill_by_exact_name(tmp_path):
+    """Regression: a bare "/review-and-refactor" with no other words gave a
+    small local model nothing to connect to the same-named skill, so it
+    invented an unrelated shell command instead of calling use_skill. The
+    CLI now rewrites this deterministically rather than relying on the
+    model to make that connection."""
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    out = _expand_slash_command("/review-and-refactor", skills)
+
+    assert "review-and-refactor" in out
+    assert "use_skill" in out
+
+
+def test_expand_slash_command_keeps_remainder_as_extra_instructions(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    out = _expand_slash_command("/review-and-refactor focus on error handling", skills)
+
+    assert "review-and-refactor" in out
+    assert "focus on error handling" in out
+
+
+def test_expand_slash_command_is_case_insensitive(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    out = _expand_slash_command("/Review-And-Refactor", skills)
+
+    assert "review-and-refactor" in out
+
+
+def test_expand_slash_command_leaves_unmatched_input_unchanged(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    assert _expand_slash_command("/no-such-skill", skills) == "/no-such-skill"
+    assert _expand_slash_command("not a slash command", skills) == "not a slash command"
+
+
+def test_expand_slash_command_with_no_skills_leaves_input_unchanged():
+    assert _expand_slash_command("/review-and-refactor", []) == "/review-and-refactor"
+
+
 def test_run_and_save_reports_progress_without_redundant_reprints(tmp_path, capsys, monkeypatch):
     """event_stream_handler feedback (regression): the handler is invoked
     fresh for each model-request step within a turn, not once per turn, so a
@@ -116,3 +163,20 @@ def test_run_and_save_reports_progress_without_redundant_reprints(tmp_path, caps
     assert out.count("thinking...") == 2  # once before the tool call, once after
     assert "-> running write_file..." in out
     assert out.rstrip("\n").endswith("Done.")
+
+
+def test_run_and_save_expands_slash_command_before_sending_to_the_model(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "save_history", lambda session, history: None)
+    skill = _skill("review-and-refactor", tmp_path)
+    seen_prompts = []
+
+    async def stream_fn(messages, info):
+        seen_prompts.append(messages[-1].parts[-1].content)
+        yield "ok"
+
+    agent = build_agent(model=FunctionModel(stream_function=stream_fn))
+    deps = AgentDeps(working_dir=tmp_path, skills=[skill])
+
+    _run_and_save(agent, deps, "/review-and-refactor", [], "default")
+
+    assert any("use_skill" in p and "review-and-refactor" in p for p in seen_prompts)

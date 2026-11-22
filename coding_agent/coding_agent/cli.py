@@ -17,7 +17,7 @@ from .agent import DEFAULT_MODEL, build_agent
 from .deps import AgentDeps
 from .models import resolve_model
 from .persistence import list_sessions, load_history, save_history
-from .skills import discover_skills
+from .skills import Skill, discover_skills
 
 DEFAULT_SKILLS_DIR = Path.home() / ".claude" / "skills"
 
@@ -192,7 +192,32 @@ async def _report_progress(ctx, events) -> None:
             print(f"{_CLEAR_LINE}  thinking...", end="", flush=True)
 
 
+def _expand_slash_command(prompt: str, skills: list[Skill]) -> str:
+    """Rewrite "/<skill-name> ..." into an explicit instruction to load and
+    run that skill.
+
+    Claude Code's own convention is that "/<name>" invokes a skill/command
+    directly; users naturally reach for the same syntax here. But a bare
+    "/review-and-refactor" with no other words gives a model -- especially a
+    small local one -- very little to work with, and it reliably fails to
+    connect that input to a same-named entry in the skills list on its own,
+    inventing an unrelated shell command instead. Expanding it to an
+    explicit sentence here means this doesn't depend on the model making
+    that connection at all.
+    """
+    if not prompt.startswith("/"):
+        return prompt
+    name, _, remainder = prompt[1:].partition(" ")
+    for skill in skills:
+        if skill.name.lower() == name.lower():
+            remainder = remainder.strip()
+            suffix = f" {remainder}" if remainder else ""
+            return f"Use the '{skill.name}' skill (use_skill) and carry out its instructions.{suffix}"
+    return prompt
+
+
 def _run_and_save(agent, deps: AgentDeps, prompt: str, history: list, session: str) -> list:
+    prompt = _expand_slash_command(prompt, deps.skills)
     print("  thinking...", end="", flush=True)
     result = agent.run_sync(
         prompt, deps=deps, message_history=history, event_stream_handler=_report_progress
