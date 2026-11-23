@@ -93,6 +93,7 @@ def test_main_strips_leading_double_dash_from_passthrough(monkeypatch):
     assert captured["argv"] == [
         "--model", "/fake/model.gguf",
         "--base-url", "http://127.0.0.1:8081/v1",
+        "--max-context-tokens", str(quickstart.DEFAULT_CTX_SIZE),
         "--dir", "../some-project", "--yes", "do the thing",
     ]
 

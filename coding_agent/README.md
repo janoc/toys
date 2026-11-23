@@ -174,6 +174,36 @@ Flags:
 - `--yes` — auto-approve file writes/edits and shell commands (otherwise
   each is confirmed interactively).
 - `--list-sessions` — print saved session ids and exit.
+- `--max-context-tokens`, `--compact-trigger-fraction`, `--compact-keep-turns`,
+  `--no-compact` — see **Context compaction** below.
+
+## Context compaction
+
+Every turn resends the whole conversation history, so a long REPL session
+or a resumed `--session` eventually either overflows the server's context
+window or, worse, gets silently truncated by it (observed for real against
+llama.cpp's `llama-server`, which can report success on a request it
+actually served with early turns dropped from its KV cache). To avoid
+that, once the most recent turn's reported input-token usage crosses
+`--compact-trigger-fraction` (default `0.75`) of `--max-context-tokens`
+(default `8192` — `coding-agent-quickstart` passes its own `--ctx-size`
+through here automatically, so the two stay in sync), everything except
+the most recent `--compact-keep-turns` turns (default `2`) is replaced by
+a single summary message. The summary itself comes from a plain,
+tool-free call to the same model with a built-in prompt asking it to
+capture key facts, decisions, and file/task state concisely.
+
+A "turn" here means one user prompt and everything the model did in
+response to it (including any tool calls) — not one request to the model,
+since a single turn can involve several of those. This is derived from
+the messages' own structure (a new turn starts at a message carrying the
+user's prompt, as opposed to a tool result), so it works the same whether
+the history was built up during this run or just loaded from a persisted
+`--session` file.
+
+`--no-compact` disables this entirely. Compaction only ever triggers
+between turns, never mid-turn, and needs more history than
+`--compact-keep-turns` turns to have anything to compact away.
 
 ## Shell sandboxing
 
@@ -266,6 +296,18 @@ gets four tools:
   from `use_skill`'s own instructions text, and separate from `--dir`'s
   sandbox (these are always confined to that one skill's own directory,
   via the same containment check `deps.py` uses for `--dir`).
+
+**Running a skill directly**: type `/<skill-name>` (Claude Code's own
+convention), e.g. `/review-and-refactor` or `/review-and-refactor focus on
+error handling`. This is handled by the CLI itself, not left to the model
+to figure out: `/<name>` is rewritten into an explicit "use this skill and
+carry out its instructions" sentence before it's sent — a small local
+model reliably fails to make that connection from a bare slash command on
+its own. A bare `/` or `/help` lists the available skills without using
+the model at all, same as the list the REPL prints at startup; an
+unmatched `/<name>` says so immediately, instead of spending a model turn
+on input that was never going to resolve to anything. In the REPL, Tab
+after `/` completes a skill's name.
 
 **`allowed-tools`** (optional YAML list or comma-separated string): once
 `use_skill` activates a skill that declares it, the model is only offered
