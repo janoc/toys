@@ -23,7 +23,13 @@ uv run coding-agent-quickstart
 The first run takes a few minutes (compiling llama.cpp, downloading a
 ~2GB model); every run after that skips straight to starting the server
 (a few seconds) since the build and the model are cached in `vendor/` and
-`models/`. Pass a prompt through for a one-shot run instead of the REPL,
+`models/`. The server is started with at least 128k tokens of context by
+default (`--ctx-size`, see **Context compaction** below), extended with
+YaRN rope scaling automatically if the chosen model's own GGUF declares a
+smaller trained context than that (as `qwen2.5-coder-3b`'s does) — this
+costs several GB of RAM for the KV cache; pass a smaller `--ctx-size` on
+a memory-constrained machine. Pass a prompt through for a one-shot run
+instead of the REPL,
 and anything after the first flag this command doesn't itself recognize
 (or after a literal `--`) goes straight to `coding-agent`:
 
@@ -108,11 +114,26 @@ them):
 ```bash
 vendor/llama.cpp/build/bin/llama-server \
   --model models/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
-  --jinja --ctx-size 8192 --host 127.0.0.1 --port 8081
+  --jinja --ctx-size 131072 --host 127.0.0.1 --port 8081 \
+  --rope-scaling yarn --rope-scale 4 --yarn-orig-ctx 32768
 
 uv run coding-agent --model models/qwen2.5-coder-3b-instruct-q4_k_m.gguf \
-  --base-url http://127.0.0.1:8081/v1
+  --base-url http://127.0.0.1:8081/v1 --max-context-tokens 131072
 ```
+
+`--ctx-size 131072` is 128k tokens; `Qwen2.5-Coder-3B-Instruct` was only
+*trained* on 32768, so `--rope-scaling yarn --rope-scale 4 --yarn-orig-ctx
+32768` (`4 = 131072 / 32768`) extends it there via YaRN rather than just
+running past the trained length unscaled, which degrades output quality
+instead of erroring. `coding-agent-quickstart` works this out per-model
+automatically (see **Context compaction** below) — this manual version is
+specific to this one model's own trained context, so if you swap in a
+model with a different native context length, recompute `--rope-scale`
+accordingly (or drop the three `--rope-*` flags entirely for a model
+whose own native context already covers what you ask for).
+128k of context costs several GB of RAM for the KV cache alone (~4.6GB
+for this 3B model) — pass a smaller `--ctx-size` on a memory-constrained
+machine.
 
 `coding-agent-setup-llama-cpp` clones llama.cpp into `vendor/llama.cpp` and
 builds just the `llama-server` target there (needs `git`, `cmake` and a C++
@@ -186,8 +207,10 @@ llama.cpp's `llama-server`, which can report success on a request it
 actually served with early turns dropped from its KV cache). To avoid
 that, once the most recent turn's reported input-token usage crosses
 `--compact-trigger-fraction` (default `0.75`) of `--max-context-tokens`
-(default `8192` — `coding-agent-quickstart` passes its own `--ctx-size`
-through here automatically, so the two stay in sync), everything except
+(default `131072`, i.e. 128k — `coding-agent-quickstart` passes its own
+`--ctx-size` through here automatically, so the two stay in sync; a bare
+`coding-agent` run against a server you started yourself has no way to
+know its actual `--ctx-size`, so set this to match it), everything except
 the most recent `--compact-keep-turns` turns (default `2`) is replaced by
 a single summary message. The summary itself comes from a plain,
 tool-free call to the same model with a built-in prompt asking it to

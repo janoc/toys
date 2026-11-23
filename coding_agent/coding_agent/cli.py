@@ -28,10 +28,13 @@ from .skills import Skill, discover_skills
 
 DEFAULT_SKILLS_DIR = Path.home() / ".claude" / "skills"
 
-# Defaults assume an 8192-token local context window (coding-agent-quickstart's
-# own default --ctx-size, which it passes through as --max-context-tokens so
-# the two stay in sync); override --max-context-tokens for a different server.
-DEFAULT_MAX_CONTEXT_TOKENS = 8192
+# Defaults assume a 131072-token (128k) local context window
+# (coding-agent-quickstart's own default --ctx-size, which it passes through
+# as --max-context-tokens so the two stay in sync); override
+# --max-context-tokens to match your own server if it's set to something
+# else (a bare coding-agent run against an already-running server has no
+# way to know its actual --ctx-size).
+DEFAULT_MAX_CONTEXT_TOKENS = 131072
 DEFAULT_COMPACT_TRIGGER_FRACTION = 0.75
 DEFAULT_COMPACT_KEEP_TURNS = 2
 
