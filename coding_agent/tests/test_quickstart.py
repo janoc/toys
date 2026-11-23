@@ -108,3 +108,23 @@ def test_main_reports_runtime_error_from_build_step(monkeypatch, capsys):
 
     assert exit_code == 1
     assert "cmake" in capsys.readouterr().err
+
+
+def test_rope_scaling_args_empty_when_model_already_covers_ctx_size(monkeypatch):
+    monkeypatch.setattr(quickstart, "read_gguf_context_length", lambda path: 131072)
+
+    assert quickstart._rope_scaling_args("/fake/model.gguf", 131072) == []
+
+
+def test_rope_scaling_args_empty_when_native_context_cannot_be_determined(monkeypatch):
+    monkeypatch.setattr(quickstart, "read_gguf_context_length", lambda path: None)
+
+    assert quickstart._rope_scaling_args("/fake/model.gguf", 131072) == []
+
+
+def test_rope_scaling_args_extends_a_smaller_native_context_with_yarn(monkeypatch):
+    monkeypatch.setattr(quickstart, "read_gguf_context_length", lambda path: 32768)
+
+    args = quickstart._rope_scaling_args("/fake/model.gguf", 131072)
+
+    assert args == ["--rope-scaling", "yarn", "--rope-scale", "4.0", "--yarn-orig-ctx", "32768"]

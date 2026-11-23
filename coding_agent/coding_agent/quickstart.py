@@ -25,13 +25,42 @@ import urllib.request
 
 from . import cli
 from .download_model import KNOWN_MODELS, download
+from .gguf_meta import read_gguf_context_length
 from .setup_llama_cpp import DEFAULT_TAG, ensure_llama_server
 
 DEFAULT_MODEL_ALIAS = "qwen2.5-coder-3b"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8081
-DEFAULT_CTX_SIZE = 8192
+DEFAULT_CTX_SIZE = 131072  # 128k -- see _rope_scaling_args() for how models
+# trained on less than this are extended to it safely, rather than just
+# running past their trained length with no scaling (degraded output).
 SERVER_READY_TIMEOUT = 300  # building+loading a model can take a while the first time
+
+
+def _rope_scaling_args(model_path, ctx_size: int) -> list[str]:
+    """llama-server flags needed to safely reach `ctx_size` tokens of
+    context for this specific model.
+
+    Some GGUFs (this project's qwen2.5-coder-7b download, for instance)
+    already declare a native context_length covering `ctx_size` -- no
+    scaling needed, --ctx-size alone is correct. Others (qwen2.5-coder-3b,
+    native 32768) need explicit YaRN rope scaling to extend beyond their
+    trained length; running past it with no scaling isn't an error, but
+    produces degraded, less coherent output beyond the trained length, so
+    this is applied explicitly rather than left for the user to discover.
+
+    If the model's native context_length can't be determined (unreadable
+    file, unrecognized format), no scaling is applied -- guessing a scale
+    factor from nothing would be worse than running unscaled.
+    """
+    native_ctx = read_gguf_context_length(model_path)
+    if not native_ctx or native_ctx >= ctx_size:
+        return []
+    return [
+        "--rope-scaling", "yarn",
+        "--rope-scale", str(ctx_size / native_ctx),
+        "--yarn-orig-ctx", str(native_ctx),
+    ]
 
 
 def _wait_until_ready(host: str, port: int, timeout: float) -> bool:
@@ -96,7 +125,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--jobs", "-j", type=int, default=None, help="Parallel build jobs (default: all CPUs).")
     parser.add_argument("--host", default=DEFAULT_HOST, help="Host for the local llama-server (default: %(default)s).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Port for the local llama-server (default: %(default)s).")
-    parser.add_argument("--ctx-size", type=int, default=DEFAULT_CTX_SIZE, help="llama-server --ctx-size (default: %(default)s).")
+    parser.add_argument(
+        "--ctx-size",
+        type=int,
+        default=DEFAULT_CTX_SIZE,
+        help=f"llama-server --ctx-size, extended with YaRN rope scaling if the model's own "
+        f"trained context is smaller (default: {DEFAULT_CTX_SIZE}, i.e. 128k -- costs several "
+        "GB of RAM for the KV cache; pass a smaller value on a memory-constrained machine).",
+    )
     args, passthrough = parser.parse_known_args(argv)
     if passthrough and passthrough[0] == "--":
         passthrough = passthrough[1:]
@@ -120,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         [
             str(binary), "--model", str(model_path), "--jinja",
             "--ctx-size", str(args.ctx_size), "--host", args.host, "--port", str(args.port),
+            *_rope_scaling_args(model_path, args.ctx_size),
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
