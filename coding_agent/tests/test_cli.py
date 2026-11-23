@@ -136,6 +136,99 @@ def test_expand_slash_command_with_no_skills_leaves_input_unchanged():
     assert _expand_slash_command("/review-and-refactor", []) == "/review-and-refactor"
 
 
+def test_local_slash_response_bare_slash_lists_skills(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    out = cli._local_slash_response("/", skills)
+
+    assert out is not None
+    assert "/review-and-refactor" in out
+
+
+def test_local_slash_response_help_lists_skills(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    out = cli._local_slash_response("/help", skills)
+
+    assert out is not None
+    assert "/review-and-refactor" in out
+
+
+def test_local_slash_response_no_skills_says_so(tmp_path):
+    assert cli._local_slash_response("/help", []) == "(no skills found)"
+
+
+def test_local_slash_response_unmatched_name_lists_available_skills(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    out = cli._local_slash_response("/no-such-skill", skills)
+
+    assert out is not None
+    assert "no-such-skill" in out
+    assert "/review-and-refactor" in out
+
+
+def test_local_slash_response_matched_skill_returns_none_for_model_to_handle(tmp_path):
+    """A real skill match is left to _expand_slash_command (sent to the
+    model), not answered locally."""
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    assert cli._local_slash_response("/review-and-refactor", skills) is None
+
+
+def test_local_slash_response_non_slash_input_returns_none(tmp_path):
+    skills = [_skill("review-and-refactor", tmp_path)]
+
+    assert cli._local_slash_response("just a normal prompt", skills) is None
+
+
+def test_run_and_save_handles_unmatched_slash_locally_without_calling_the_model(tmp_path, capsys):
+    """Regression target: there's nothing for the model to act on here, so
+    this must not cost a model turn at all (seconds to minutes for a local
+    model) -- just an instant local answer."""
+
+    def fn(messages, info):
+        raise AssertionError("the model should never be called for an unmatched slash command")
+
+    agent = build_agent(model=FunctionModel(fn))
+    deps = AgentDeps(working_dir=tmp_path, skills=[_skill("review-and-refactor", tmp_path)])
+
+    history = _run_and_save(agent, deps, "/no-such-skill", [], "default")
+
+    assert history == []
+    out = capsys.readouterr().out
+    assert "no-such-skill" in out
+    assert "/review-and-refactor" in out
+
+
+def test_tab_completion_completer_matches_skill_names_by_prefix(tmp_path, monkeypatch):
+    skills = [_skill("review-and-refactor", tmp_path), _skill("greet-user", tmp_path)]
+    captured = {}
+
+    class FakeReadline:
+        def set_completer(self, fn):
+            captured["completer"] = fn
+
+        def parse_and_bind(self, spec):
+            captured["bound"] = spec
+
+    monkeypatch.setattr(cli, "readline", FakeReadline())
+
+    cli._setup_tab_completion(skills)
+
+    completer = captured["completer"]
+    assert completer("/re", 0) == "/review-and-refactor"
+    assert completer("/re", 1) is None
+    assert completer("/g", 0) == "/greet-user"
+    assert captured["bound"] == "tab: complete"
+
+
+def test_tab_completion_is_noop_without_readline(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "readline", None)
+
+    cli._setup_tab_completion([_skill("review-and-refactor", tmp_path)])  # must not raise
+
+
 def test_run_and_save_reports_progress_without_redundant_reprints(tmp_path, capsys, monkeypatch):
     """event_stream_handler feedback (regression): the handler is invoked
     fresh for each model-request step within a turn, not once per turn, so a

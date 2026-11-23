@@ -155,8 +155,11 @@ def main(argv: list[str] | None = None) -> int:
         f"coding-agent | model={model_label} dir={working_dir} "
         f"session={args.session} skills={len(skills)}"
     )
-    print("Type 'exit' or Ctrl-D to quit.\n")
+    if skills:
+        print(_skills_help_text(skills))
+    print("Type 'exit' or Ctrl-D to quit. /help lists skills again; /<name> runs one (tab-completes).\n")
     _load_repl_history()
+    _setup_tab_completion(skills)
     while True:
         try:
             user_input = input("> ").strip()
@@ -199,6 +202,49 @@ async def _report_progress(ctx, events) -> None:
             print(f"{_CLEAR_LINE}  thinking...", end="", flush=True)
 
 
+def _skills_help_text(skills: list[Skill]) -> str:
+    if not skills:
+        return "(no skills found)"
+    lines = "\n".join(f"  /{skill.name}: {skill.description}" for skill in skills)
+    return f"Available skills:\n{lines}"
+
+
+def _local_slash_response(prompt: str, skills: list[Skill]) -> str | None:
+    """Handle slash input that should never reach the model: a bare "/" or
+    "/help" (show what's available) and an unmatched "/<name>" -- there's
+    nothing for the model to act on, so say so immediately rather than
+    spending a slow turn (seconds to minutes, for a local model) on input
+    that was never going to resolve to anything.
+
+    Returns the text to print directly, or None if `prompt` isn't a slash
+    command, or is one that matches a real skill (left to
+    _expand_slash_command, which sends it on to the model as usual).
+    """
+    if not prompt.startswith("/"):
+        return None
+    name, _, _ = prompt[1:].partition(" ")
+    if name in ("", "help"):
+        return _skills_help_text(skills)
+    if any(skill.name.lower() == name.lower() for skill in skills):
+        return None
+    return f"No skill named '{name}'.\n\n{_skills_help_text(skills)}"
+
+
+def _setup_tab_completion(skills: list[Skill]) -> None:
+    """Tab-completes "/<skill-name>" in the REPL, so discovering what's
+    available doesn't depend on remembering to type /help first."""
+    if readline is None:
+        return
+    names = sorted(f"/{skill.name}" for skill in skills)
+
+    def completer(text: str, state: int) -> str | None:
+        matches = [name for name in names if name.startswith(text)]
+        return matches[state] if state < len(matches) else None
+
+    readline.set_completer(completer)
+    readline.parse_and_bind("tab: complete")
+
+
 def _expand_slash_command(prompt: str, skills: list[Skill]) -> str:
     """Rewrite "/<skill-name> ..." into an explicit instruction to load and
     run that skill.
@@ -224,6 +270,11 @@ def _expand_slash_command(prompt: str, skills: list[Skill]) -> str:
 
 
 def _run_and_save(agent, deps: AgentDeps, prompt: str, history: list, session: str) -> list:
+    local_response = _local_slash_response(prompt, deps.skills)
+    if local_response is not None:
+        print(local_response)
+        return history
+
     prompt = _expand_slash_command(prompt, deps.skills)
     print("  thinking...", end="", flush=True)
     result = agent.run_sync(

@@ -267,6 +267,18 @@ gets four tools:
   sandbox (these are always confined to that one skill's own directory,
   via the same containment check `deps.py` uses for `--dir`).
 
+**Running a skill directly**: type `/<skill-name>` (Claude Code's own
+convention), e.g. `/review-and-refactor` or `/review-and-refactor focus on
+error handling`. This is handled by the CLI itself, not left to the model
+to figure out: `/<name>` is rewritten into an explicit "use this skill and
+carry out its instructions" sentence before it's sent — a small local
+model reliably fails to make that connection from a bare slash command on
+its own. A bare `/` or `/help` lists the available skills without using
+the model at all, same as the list the REPL prints at startup; an
+unmatched `/<name>` says so immediately, instead of spending a model turn
+on input that was never going to resolve to anything. In the REPL, Tab
+after `/` completes a skill's name.
+
 **`allowed-tools`** (optional YAML list or comma-separated string): once
 `use_skill` activates a skill that declares it, the model is only offered
 that skill's listed tools for the rest of the run — plus `list_skills`,
