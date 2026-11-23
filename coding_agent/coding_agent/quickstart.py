@@ -135,7 +135,10 @@ def main(argv: list[str] | None = None) -> int:
 
     print("==> Server ready. Starting coding-agent...\n")
     base_url = f"http://{args.host}:{args.port}/v1"
-    cli_argv = ["--model", str(model_path), "--base-url", base_url, *passthrough]
+    cli_argv = [
+        "--model", str(model_path), "--base-url", base_url,
+        "--max-context-tokens", str(args.ctx_size), *passthrough,
+    ]
     try:
         return cli.main(cli_argv)
     except KeyboardInterrupt:

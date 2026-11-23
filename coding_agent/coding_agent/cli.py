@@ -11,7 +11,14 @@ try:
 except ImportError:  # pragma: no cover - stdlib readline isn't available on stock Windows Python
     readline = None
 
-from pydantic_ai.messages import FunctionToolCallEvent, FunctionToolResultEvent
+from pydantic_ai.messages import (
+    FunctionToolCallEvent,
+    FunctionToolResultEvent,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+)
 
 from .agent import DEFAULT_MODEL, build_agent
 from .deps import AgentDeps
@@ -20,6 +27,22 @@ from .persistence import list_sessions, load_history, save_history
 from .skills import Skill, discover_skills
 
 DEFAULT_SKILLS_DIR = Path.home() / ".claude" / "skills"
+
+# Defaults assume an 8192-token local context window (coding-agent-quickstart's
+# own default --ctx-size, which it passes through as --max-context-tokens so
+# the two stay in sync); override --max-context-tokens for a different server.
+DEFAULT_MAX_CONTEXT_TOKENS = 8192
+DEFAULT_COMPACT_TRIGGER_FRACTION = 0.75
+DEFAULT_COMPACT_KEEP_TURNS = 2
+
+COMPACTION_PROMPT = """\
+Summarize the conversation above concisely, for your own future reference \
+-- not for the user. Capture key facts, decisions made, files created or \
+edited and their current state, and anything still pending. Be thorough \
+but compact: this summary will replace the raw conversation above to free \
+up context space, so anything you leave out is effectively forgotten. Do \
+not call any tools -- just reply with the summary text itself.
+"""
 
 # REPL input (command-line editing/recall) history -- distinct from the
 # conversation history in persistence.py. One shared file across sessions,
@@ -112,6 +135,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--new", action="store_true", help="Start a fresh conversation, discarding any saved session history")
     parser.add_argument("--yes", action="store_true", help="Auto-approve file writes/edits and shell commands")
     parser.add_argument("--list-sessions", action="store_true", help="List saved session ids and exit")
+    parser.add_argument(
+        "--max-context-tokens",
+        type=int,
+        default=DEFAULT_MAX_CONTEXT_TOKENS,
+        help=f"The model/server's context window, used to decide when to auto-compact "
+        f"conversation history (default: {DEFAULT_MAX_CONTEXT_TOKENS}; coding-agent-quickstart "
+        "passes its own --ctx-size through here automatically).",
+    )
+    parser.add_argument(
+        "--compact-trigger-fraction",
+        type=float,
+        default=DEFAULT_COMPACT_TRIGGER_FRACTION,
+        help="Auto-compact once input tokens reach this fraction of --max-context-tokens "
+        f"(default: {DEFAULT_COMPACT_TRIGGER_FRACTION}).",
+    )
+    parser.add_argument(
+        "--compact-keep-turns",
+        type=int,
+        default=DEFAULT_COMPACT_KEEP_TURNS,
+        help="Number of most recent turns to keep verbatim when auto-compacting; everything "
+        f"older is replaced by one summary (default: {DEFAULT_COMPACT_KEEP_TURNS}).",
+    )
+    parser.add_argument(
+        "--no-compact",
+        action="store_true",
+        help="Disable automatic conversation-history compaction.",
+    )
     return parser.parse_args(argv)
 
 
@@ -138,10 +188,16 @@ def main(argv: list[str] | None = None) -> int:
         skills=skills,
     )
     history = [] if args.new else load_history(args.session)
+    compact_at_tokens = (
+        None if args.no_compact else int(args.max_context_tokens * args.compact_trigger_fraction)
+    )
 
     if args.prompt:
         try:
-            _run_and_save(agent, deps, args.prompt, history, args.session)
+            _run_and_save(
+                agent, deps, args.prompt, history, args.session,
+                compact_at_tokens=compact_at_tokens, compact_keep_turns=args.compact_keep_turns,
+            )
         except Exception as exc:  # noqa: BLE001 -- a bug in a tool, the model
             # exceeding a retry limit, etc. should produce a clean error
             # message, not a raw traceback (the REPL loop below already
@@ -171,7 +227,10 @@ def main(argv: list[str] | None = None) -> int:
         if user_input in ("exit", "quit"):
             break
         try:
-            history = _run_and_save(agent, deps, user_input, history, args.session)
+            history = _run_and_save(
+                agent, deps, user_input, history, args.session,
+                compact_at_tokens=compact_at_tokens, compact_keep_turns=args.compact_keep_turns,
+            )
         except Exception as exc:  # noqa: BLE001 -- last-resort REPL safety net
             # A bug in a tool, the model API, etc. shouldn't kill the whole
             # interactive session; that turn's history is simply not saved.
@@ -269,7 +328,74 @@ def _expand_slash_command(prompt: str, skills: list[Skill]) -> str:
     return prompt
 
 
-def _run_and_save(agent, deps: AgentDeps, prompt: str, history: list, session: str) -> list:
+def _turn_start_indices(history: list) -> list[int]:
+    """Indices in `history` where a new user-initiated turn begins: a
+    ModelRequest carrying a UserPromptPart, as opposed to one carrying only
+    a ToolReturnPart/RetryPromptPart, which is a continuation within the
+    same turn's tool-calling round trip, not a new one.
+
+    This is derived from the messages' own content rather than tracked
+    separately as the REPL loop runs, so it gives the same answer whether
+    `history` was just built up in this process or loaded fresh from a
+    persisted session.
+    """
+    return [
+        i
+        for i, message in enumerate(history)
+        if isinstance(message, ModelRequest)
+        and any(isinstance(part, UserPromptPart) for part in message.parts)
+    ]
+
+
+def _latest_input_tokens(history: list) -> int:
+    """The most recent model response's reported input-token count -- the
+    closest available estimate of how much context space the *next* turn
+    would start from, since each request within a turn resends the
+    whole growing history and that response's usage reflects the largest
+    request made while producing it."""
+    for message in reversed(history):
+        if isinstance(message, ModelResponse) and message.usage.input_tokens:
+            return message.usage.input_tokens
+    return 0
+
+
+def _compact_history(agent, deps: AgentDeps, history: list, keep_turns: int) -> tuple[list, str] | None:
+    """Summarize everything except the most recent `keep_turns` user turns,
+    replacing it with one synthetic summary exchange. Returns None if
+    there aren't more than `keep_turns` turns yet (nothing usefully
+    compactable).
+    """
+    turn_starts = _turn_start_indices(history)
+    if len(turn_starts) <= keep_turns:
+        return None
+    cutoff = turn_starts[-keep_turns]
+    older, recent = history[:cutoff], history[cutoff:]
+
+    summary_result = agent.run_sync(COMPACTION_PROMPT, deps=deps, message_history=older)
+    summary = summary_result.output
+
+    compacted = [
+        ModelRequest(
+            parts=[
+                UserPromptPart(
+                    content=f"(Summary of earlier conversation, replacing it to save context space)\n\n{summary}"
+                )
+            ]
+        ),
+        ModelResponse(parts=[TextPart(content="Understood -- continuing from that summary.")]),
+    ]
+    return compacted + recent, summary
+
+
+def _run_and_save(
+    agent,
+    deps: AgentDeps,
+    prompt: str,
+    history: list,
+    session: str,
+    compact_at_tokens: int | None = None,
+    compact_keep_turns: int = DEFAULT_COMPACT_KEEP_TURNS,
+) -> list:
     local_response = _local_slash_response(prompt, deps.skills)
     if local_response is not None:
         print(local_response)
@@ -283,6 +409,15 @@ def _run_and_save(agent, deps: AgentDeps, prompt: str, history: list, session: s
     print(_CLEAR_LINE, end="")
     print(result.output)
     history = result.all_messages()
+
+    if compact_at_tokens and _latest_input_tokens(history) >= compact_at_tokens:
+        print("  (compacting conversation history to free up context...)", end="", flush=True)
+        compacted = _compact_history(agent, deps, history, compact_keep_turns)
+        print(_CLEAR_LINE, end="")
+        if compacted is not None:
+            history, _summary = compacted
+            print("  (conversation history compacted)")
+
     save_history(session, history)
     return history
 
