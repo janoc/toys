@@ -174,6 +174,36 @@ Flags:
 - `--yes` — auto-approve file writes/edits and shell commands (otherwise
   each is confirmed interactively).
 - `--list-sessions` — print saved session ids and exit.
+- `--max-context-tokens`, `--compact-trigger-fraction`, `--compact-keep-turns`,
+  `--no-compact` — see **Context compaction** below.
+
+## Context compaction
+
+Every turn resends the whole conversation history, so a long REPL session
+or a resumed `--session` eventually either overflows the server's context
+window or, worse, gets silently truncated by it (observed for real against
+llama.cpp's `llama-server`, which can report success on a request it
+actually served with early turns dropped from its KV cache). To avoid
+that, once the most recent turn's reported input-token usage crosses
+`--compact-trigger-fraction` (default `0.75`) of `--max-context-tokens`
+(default `8192` — `coding-agent-quickstart` passes its own `--ctx-size`
+through here automatically, so the two stay in sync), everything except
+the most recent `--compact-keep-turns` turns (default `2`) is replaced by
+a single summary message. The summary itself comes from a plain,
+tool-free call to the same model with a built-in prompt asking it to
+capture key facts, decisions, and file/task state concisely.
+
+A "turn" here means one user prompt and everything the model did in
+response to it (including any tool calls) — not one request to the model,
+since a single turn can involve several of those. This is derived from
+the messages' own structure (a new turn starts at a message carrying the
+user's prompt, as opposed to a tool result), so it works the same whether
+the history was built up during this run or just loaded from a persisted
+`--session` file.
+
+`--no-compact` disables this entirely. Compaction only ever triggers
+between turns, never mid-turn, and needs more history than
+`--compact-keep-turns` turns to have anything to compact away.
 
 ## Shell sandboxing
 
