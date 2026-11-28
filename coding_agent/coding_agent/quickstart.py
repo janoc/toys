@@ -28,7 +28,7 @@ from .download_model import KNOWN_MODELS, download
 from .gguf_meta import read_gguf_context_length
 from .setup_llama_cpp import DEFAULT_TAG, ensure_llama_server
 
-DEFAULT_MODEL_ALIAS = "qwen2.5-coder-3b"
+DEFAULT_MODEL_ALIAS = "qwen2.5-coder-3b-q8"  # q8_0 -- see KNOWN_MODELS' comment
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8081
 DEFAULT_CTX_SIZE = 131072  # 128k -- see _rope_scaling_args() for how models

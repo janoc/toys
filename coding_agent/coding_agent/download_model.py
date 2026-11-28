@@ -23,22 +23,44 @@ MODELS_DIR = Path("models")
 
 # Small/medium Qwen2.5-Coder GGUF quantizations: a good fit for this agent's
 # tool-calling needs on CPU. See README's "Running against llama.cpp".
+#
+# Each size has both a q4_k_m alias (smaller/faster, but 4-bit quantization
+# measurably hurts instruction-following and tool-calling reliability --
+# see README) and a "-q8" alias at q8_0 (roughly double the download/RAM,
+# much closer to full fp16 quality). coding-agent-quickstart defaults to
+# the q8 one for exactly that reason.
 KNOWN_MODELS: dict[str, tuple[str, str]] = {
     "qwen2.5-coder-0.5b": (
         "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF",
         "qwen2.5-coder-0.5b-instruct-q4_k_m.gguf",
     ),
+    "qwen2.5-coder-0.5b-q8": (
+        "Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF",
+        "qwen2.5-coder-0.5b-instruct-q8_0.gguf",
+    ),
     "qwen2.5-coder-1.5b": (
         "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
         "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf",
+    ),
+    "qwen2.5-coder-1.5b-q8": (
+        "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF",
+        "qwen2.5-coder-1.5b-instruct-q8_0.gguf",
     ),
     "qwen2.5-coder-3b": (
         "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
         "qwen2.5-coder-3b-instruct-q4_k_m.gguf",
     ),
+    "qwen2.5-coder-3b-q8": (
+        "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF",
+        "qwen2.5-coder-3b-instruct-q8_0.gguf",
+    ),
     "qwen2.5-coder-7b": (
         "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
         "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+    ),
+    "qwen2.5-coder-7b-q8": (
+        "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+        "qwen2.5-coder-7b-instruct-q8_0.gguf",
     ),
 }
 
