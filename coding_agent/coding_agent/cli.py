@@ -165,7 +165,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Disable automatic conversation-history compaction.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if not (0.0 < args.compact_trigger_fraction <= 1.0):
+        parser.error("--compact-trigger-fraction must be between 0.0 (exclusive) and 1.0 (inclusive)")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:

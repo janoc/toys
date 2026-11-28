@@ -65,6 +65,23 @@ def test_parse_args_no_sandbox_and_skills_dir():
     assert args.prompt == "do the thing"
 
 
+def test_parse_args_rejects_compact_trigger_fraction_above_one():
+    with pytest.raises(SystemExit):
+        parse_args(["--compact-trigger-fraction", "1.5"])
+
+
+def test_parse_args_rejects_compact_trigger_fraction_zero_or_negative():
+    with pytest.raises(SystemExit):
+        parse_args(["--compact-trigger-fraction", "0"])
+    with pytest.raises(SystemExit):
+        parse_args(["--compact-trigger-fraction", "-0.5"])
+
+
+def test_parse_args_accepts_compact_trigger_fraction_at_the_boundaries():
+    assert parse_args(["--compact-trigger-fraction", "1.0"]).compact_trigger_fraction == 1.0
+    assert parse_args(["--compact-trigger-fraction", "0.01"]).compact_trigger_fraction == 0.01
+
+
 def test_repl_history_round_trips_across_load_save(tmp_path, monkeypatch):
     """Command-line editing/recall (readline) history persists across REPL
     runs, like an ordinary shell's -- regression coverage for the feature
