@@ -15,7 +15,7 @@ from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 import coding_agent.cli as cli
-from coding_agent.agent import build_agent
+from coding_agent.agent import build_agent, build_summarizer_agent
 from coding_agent.cli import _expand_slash_command, _run_and_save, make_confirm, parse_args
 from coding_agent.deps import AgentDeps
 from coding_agent.skills import Skill
@@ -319,6 +319,7 @@ def test_main_one_shot_reports_tool_retry_exhaustion_without_a_traceback(tmp_pat
 
     agent = build_agent(model=FunctionModel(stream_function=stream_fn))
     monkeypatch.setattr(cli, "build_agent", lambda model: agent)
+    monkeypatch.setattr(cli, "build_summarizer_agent", lambda model: agent)
     monkeypatch.setattr(cli, "save_history", lambda session, history: None)
 
     exit_code = cli.main(
@@ -392,10 +393,10 @@ def test_compact_history_summarizes_older_turns_and_keeps_recent_verbatim(tmp_pa
         seen_message_history.append(list(messages))
         return ModelResponse(parts=[TextPart(content="SUMMARY TEXT")])
 
-    agent = build_agent(model=FunctionModel(fn))
+    summarizer_agent = build_summarizer_agent(model=FunctionModel(fn))
     deps = AgentDeps(working_dir=tmp_path)
 
-    result = cli._compact_history(agent, deps, history, keep_turns=1)
+    result = cli._compact_history(summarizer_agent, deps, history, keep_turns=1)
 
     assert result is not None
     new_history, summary = result
@@ -410,6 +411,55 @@ def test_compact_history_summarizes_older_turns_and_keeps_recent_verbatim(tmp_pa
     assert new_history[-2:] == history[-2:]
     assert len(new_history) == len(history[-2:]) + 2
     assert "SUMMARY TEXT" in new_history[0].parts[0].content
+
+
+def test_compact_history_offers_the_summarizer_no_tools_at_all(tmp_path):
+    """Regression: the compaction summarization call used to run through
+    the same tool-enabled agent as the real conversation, relying only on
+    COMPACTION_PROMPT's prose "do not call any tools" -- a model, especially
+    a small local one, can and does ignore that. build_summarizer_agent()
+    has no tools registered, so this checks there is actually nothing to
+    call, a structural guarantee rather than a prompt-level one."""
+    history = _turn("one", "a1") + _turn("two", "a2") + _turn("three", "a3")
+    seen_tool_names = []
+
+    def fn(messages, info):
+        seen_tool_names.append({t.name for t in info.function_tools})
+        return ModelResponse(parts=[TextPart(content="SUMMARY TEXT")])
+
+    summarizer_agent = build_summarizer_agent(model=FunctionModel(fn))
+    deps = AgentDeps(working_dir=tmp_path)
+
+    cli._compact_history(summarizer_agent, deps, history, keep_turns=1)
+
+    assert seen_tool_names == [set()]
+
+
+def test_run_and_save_keeps_the_completed_turn_when_compaction_fails(tmp_path, monkeypatch):
+    """Regression: save_history() used to run only after the compaction
+    block, so an exception raised by the (purely optional) compaction
+    step -- a model error, a network issue, anything -- propagated out of
+    _run_and_save and discarded this turn's own already-completed,
+    successful result instead of just skipping compaction for this turn."""
+    async def stream_fn(messages, info):
+        yield "the real answer"
+
+    agent = build_agent(model=FunctionModel(stream_function=stream_fn))
+    deps = AgentDeps(working_dir=tmp_path)
+    saved = {}
+
+    monkeypatch.setattr(cli, "save_history", lambda session, history: saved.setdefault("history", history))
+    monkeypatch.setattr(cli, "_latest_input_tokens", lambda history: 9999)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("summarizer model unreachable")
+
+    monkeypatch.setattr(cli, "_compact_history", _boom)
+
+    result_history = _run_and_save(agent, deps, "hi", [], "default", compact_at_tokens=100)
+
+    assert result_history[-1].parts[0].content == "the real answer"
+    assert saved["history"] == result_history
 
 
 def test_run_and_save_triggers_compaction_once_threshold_crossed(tmp_path, monkeypatch):

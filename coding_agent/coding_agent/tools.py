@@ -33,7 +33,10 @@ meta-tools are always available regardless.
 
 from __future__ import annotations
 
+import dataclasses
+import os
 import re
+import signal
 import subprocess
 from pathlib import Path
 
@@ -45,6 +48,34 @@ from .skills import Skill
 
 MAX_OUTPUT_CHARS = 20_000
 DEFAULT_SHELL_TIMEOUT = 60
+
+# Whether this platform has POSIX process groups (os.killpg) -- true on
+# Linux/macOS, false on Windows, where run_shell falls back to killing
+# only the immediate child on timeout, same as before this was added.
+_HAS_PROCESS_GROUPS = hasattr(os, "killpg")
+
+
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """Kill `process` and, on POSIX, everything in its process group --
+    not just the one immediate child subprocess.run's own timeout handling
+    kills. A command that backgrounds a job, forks, or runs a pipeline
+    spawns processes the shell itself doesn't wait on; without this they
+    survive the timeout and keep running. bubblewrap's own --unshare-pid +
+    --die-with-parent already makes this moot for that one sandboxed path,
+    but killing the whole group is at least as safe there too, and simpler
+    than special-casing just the unsandboxed path.
+    """
+    if _HAS_PROCESS_GROUPS:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # already exited
+    else:
+        process.kill()
+    try:
+        process.communicate(timeout=5)  # reap it, don't leave a zombie
+    except subprocess.TimeoutExpired:
+        pass  # best effort -- don't hang the tool call waiting to reap
 
 
 def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
@@ -273,23 +304,29 @@ def run_shell(
         raise ModelRetry("User declined permission to run this command.")
 
     try:
-        result = subprocess.run(
+        process = subprocess.Popen(
             argv,
             shell=shell,
             cwd=ctx.deps.working_dir,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
+            start_new_session=_HAS_PROCESS_GROUPS,
         )
-    except subprocess.TimeoutExpired:
-        return f"Command timed out after {timeout}s"
     except OSError as exc:
         raise ModelRetry(f"Couldn't run command: {exc}") from exc
 
-    output = result.stdout
-    if result.stderr:
-        output += ("\n" if output else "") + "[stderr]\n" + result.stderr
-    output += f"\n[exit code: {result.returncode}]"
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        returncode = process.returncode
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(process)
+        return f"Command timed out after {timeout}s"
+
+    output = stdout
+    if stderr:
+        output += ("\n" if output else "") + "[stderr]\n" + stderr
+    output += f"\n[exit code: {returncode}]"
     if warning:
         output = warning + output
     return _truncate(output)
@@ -326,15 +363,31 @@ def use_skill(ctx: RunContext[AgentDeps], name: str) -> str:
         name: The skill's name, exactly as list_skills printed it.
     """
     skill = _find_skill(ctx, name)
-    ctx.deps.active_skill = skill
 
     note = ""
     if skill.allowed_tools is not None:
-        note = (
-            f"\n\n(This skill restricts you to these tools: {', '.join(skill.allowed_tools)} "
-            "-- plus list_skills/use_skill/list_skill_files/read_skill_file. Other tools are "
-            "unavailable until a different skill is activated.)"
-        )
+        declared_tools = skill.allowed_tools
+        if not any(declared in _ALL_TOOL_NAMES for declared in declared_tools):
+            # Every declared name is unrecognized (e.g. a skill authored
+            # for Claude Code's own built-in tools -- "Read", "Grep",
+            # "Bash" -- rather than this project's equivalents). Enforcing
+            # the restriction as written would exclude every real tool,
+            # not just narrow the choice among them, so fall back to
+            # unrestricted rather than silently locking the agent out of
+            # everything it can actually do.
+            skill = dataclasses.replace(skill, allowed_tools=None)
+            note = (
+                f"\n\n(Note: none of this skill's allowed-tools ({', '.join(declared_tools)}) "
+                "match a tool this agent actually has, so that restriction was not applied -- "
+                "all tools remain available.)"
+            )
+        else:
+            note = (
+                f"\n\n(This skill restricts you to these tools: {', '.join(skill.allowed_tools)} "
+                "-- plus list_skills/use_skill/list_skill_files/read_skill_file. Other tools are "
+                "unavailable until a different skill is activated.)"
+            )
+    ctx.deps.active_skill = skill
     return (
         f"Skill '{name}' loaded. These are steps for you to carry out now, using your "
         f"other tools, not a description to relay back to the user -- perform every step "
@@ -410,3 +463,12 @@ ALL_TOOLS = (
     list_skill_files,
     read_skill_file,
 )
+
+# Every real tool name this agent has -- used by use_skill() above to detect
+# a skill's allowed-tools that don't match anything it actually has (e.g.
+# Claude Code's own built-in tool names, "Read"/"Grep"/"Bash", rather than
+# this project's equivalents), so that case falls back to unrestricted
+# instead of excluding every tool. Referenced from use_skill(), defined
+# earlier in this file -- fine, since it's only read when use_skill is
+# actually called, not at import time.
+_ALL_TOOL_NAMES = frozenset(tool.__name__ for tool in ALL_TOOLS)

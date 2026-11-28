@@ -20,7 +20,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from .agent import DEFAULT_MODEL, build_agent
+from .agent import DEFAULT_MODEL, build_agent, build_summarizer_agent
 from .deps import AgentDeps
 from .models import resolve_model
 from .persistence import list_sessions, load_history, save_history
@@ -186,7 +186,9 @@ def main(argv: list[str] | None = None) -> int:
 
     skills = discover_skills(Path(args.skills_dir).expanduser())
 
-    agent = build_agent(resolve_model(args.model, args.base_url, args.api_key))
+    model = resolve_model(args.model, args.base_url, args.api_key)
+    agent = build_agent(model)
+    summarizer_agent = build_summarizer_agent(model)
     deps = AgentDeps(
         working_dir=working_dir,
         confirm=make_confirm(args.yes),
@@ -202,6 +204,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             _run_and_save(
                 agent, deps, args.prompt, history, args.session,
+                summarizer_agent=summarizer_agent,
                 compact_at_tokens=compact_at_tokens, compact_keep_turns=args.compact_keep_turns,
             )
         except Exception as exc:  # noqa: BLE001 -- a bug in a tool, the model
@@ -235,6 +238,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             history = _run_and_save(
                 agent, deps, user_input, history, args.session,
+                summarizer_agent=summarizer_agent,
                 compact_at_tokens=compact_at_tokens, compact_keep_turns=args.compact_keep_turns,
             )
         except Exception as exc:  # noqa: BLE001 -- last-resort REPL safety net
@@ -365,11 +369,21 @@ def _latest_input_tokens(history: list) -> int:
     return 0
 
 
-def _compact_history(agent, deps: AgentDeps, history: list, keep_turns: int) -> tuple[list, str] | None:
+def _compact_history(
+    summarizer_agent, deps: AgentDeps, history: list, keep_turns: int
+) -> tuple[list, str] | None:
     """Summarize everything except the most recent `keep_turns` user turns,
     replacing it with one synthetic summary exchange. Returns None if
     there aren't more than `keep_turns` turns yet (nothing usefully
     compactable).
+
+    `summarizer_agent` must be a tool-free agent (build_summarizer_agent())
+    sharing the main agent's model -- not the main, tool-enabled agent.
+    Relying on COMPACTION_PROMPT's prose "do not call any tools" alone
+    isn't a real guarantee: a model, especially a small local one, can
+    and does ignore that, and a tool call made during what's supposed to
+    be a plain summarization step would have real, unintended side
+    effects. No tools registered means there's nothing for it to call.
     """
     turn_starts = _turn_start_indices(history)
     if len(turn_starts) <= keep_turns:
@@ -377,7 +391,7 @@ def _compact_history(agent, deps: AgentDeps, history: list, keep_turns: int) -> 
     cutoff = turn_starts[-keep_turns]
     older, recent = history[:cutoff], history[cutoff:]
 
-    summary_result = agent.run_sync(COMPACTION_PROMPT, deps=deps, message_history=older)
+    summary_result = summarizer_agent.run_sync(COMPACTION_PROMPT, deps=deps, message_history=older)
     summary = summary_result.output
 
     compacted = [
@@ -399,6 +413,7 @@ def _run_and_save(
     prompt: str,
     history: list,
     session: str,
+    summarizer_agent=None,
     compact_at_tokens: int | None = None,
     compact_keep_turns: int = DEFAULT_COMPACT_KEEP_TURNS,
 ) -> list:
@@ -416,13 +431,24 @@ def _run_and_save(
     print(result.output)
     history = result.all_messages()
 
+    # This turn is already complete and successful at this point -- a
+    # failure in the compaction step below (itself just optional upkeep)
+    # must not discard it, so save_history() for the turn's own history
+    # happens either way, not only on the success path through compaction.
     if compact_at_tokens and _latest_input_tokens(history) >= compact_at_tokens:
         print("  (compacting conversation history to free up context...)", end="", flush=True)
-        compacted = _compact_history(agent, deps, history, compact_keep_turns)
-        print(_CLEAR_LINE, end="")
-        if compacted is not None:
-            history, _summary = compacted
-            print("  (conversation history compacted)")
+        try:
+            compacted = _compact_history(summarizer_agent, deps, history, compact_keep_turns)
+        except Exception as exc:  # noqa: BLE001 -- compaction is optional upkeep;
+            # a failure in it (model error, network issue, ...) must not
+            # discard this turn's own already-completed, successful result.
+            print(_CLEAR_LINE, end="")
+            print(f"  (conversation history compaction failed, skipped: {exc})")
+        else:
+            print(_CLEAR_LINE, end="")
+            if compacted is not None:
+                history, _summary = compacted
+                print("  (conversation history compacted)")
 
     save_history(session, history)
     return history

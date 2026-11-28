@@ -58,13 +58,22 @@ def discover_skills(skills_dir: Path) -> list[Skill]:
     SKILL.md (directly, or one level down) is silently ignored; a SKILL.md
     that fails to parse, or is missing a non-empty string `name`/
     `description`, is skipped with a warning on stderr rather than failing
-    the whole scan.
+    the whole scan. The same goes for a directory that can't actually be
+    listed (e.g. permission denied) -- skipped with a warning, same as a
+    single bad SKILL.md, rather than failing startup entirely over one
+    unreadable subdirectory.
     """
     if not skills_dir.is_dir():
         return []
 
     skills: list[Skill] = []
-    for entry in sorted(skills_dir.iterdir()):
+    try:
+        top_level = sorted(skills_dir.iterdir())
+    except OSError as exc:
+        print(f"coding-agent: couldn't list skills directory '{skills_dir}': {exc}", file=sys.stderr)
+        return []
+
+    for entry in top_level:
         if not entry.is_dir():
             continue
 
@@ -76,7 +85,12 @@ def discover_skills(skills_dir: Path) -> list[Skill]:
 
         # No SKILL.md directly in `entry` -- treat it as a namespace and look
         # exactly one level deeper, not recursively further than that.
-        for nested in sorted(entry.iterdir()):
+        try:
+            nested_entries = sorted(entry.iterdir())
+        except OSError as exc:
+            print(f"coding-agent: skipping namespace '{entry.name}': {exc}", file=sys.stderr)
+            continue
+        for nested in nested_entries:
             if nested.is_dir() and (nested / SKILL_FILENAME).is_file():
                 skill = _load_skill(nested, namespace=entry.name)
                 if skill is not None:
