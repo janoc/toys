@@ -96,10 +96,10 @@ def write_file(ctx: RunContext[AgentDeps], path: str, content: str) -> str:
         content: Full text content to write.
     """
     target = ctx.deps.resolve(path)
-    if target.is_dir():
-        raise ModelRetry(f"'{path}' is a directory, not a file")
     if not ctx.deps.confirm("write_file", f"write {len(content)} chars to {path}"):
         raise ModelRetry(f"User declined permission to write '{path}'.")
+    if target.is_dir():
+        raise ModelRetry(f"'{path}' is a directory, not a file")
 
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -212,6 +212,7 @@ def search_files(
     except (NotImplementedError, ValueError) as exc:
         raise ModelRetry(f"Invalid glob pattern '{glob}' (must be relative): {exc}") from exc
 
+    working_dir_resolved = ctx.deps.working_dir.resolve()
     matches: list[str] = []
     for candidate in candidates:
         # glob() results can carry unresolved '..' segments (e.g. a glob of
@@ -221,15 +222,15 @@ def search_files(
         if not ctx.deps.contains(file_path) or not file_path.is_file():
             continue
         try:
-            text = file_path.read_text(errors="replace")
+            with file_path.open(errors="replace") as f:
+                for lineno, line in enumerate(f, start=1):
+                    if regex.search(line):
+                        rel = file_path.relative_to(working_dir_resolved)
+                        matches.append(f"{rel}:{lineno}:{line.rstrip()}")
+                        if len(matches) >= 500:
+                            break
         except OSError:
             continue
-        for lineno, line in enumerate(text.splitlines(), start=1):
-            if regex.search(line):
-                rel = file_path.relative_to(ctx.deps.working_dir.resolve())
-                matches.append(f"{rel}:{lineno}:{line}")
-                if len(matches) >= 500:
-                    break
         if len(matches) >= 500:
             break
 

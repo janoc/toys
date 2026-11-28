@@ -90,6 +90,26 @@ def test_write_declined_raises_retry(make_ctx):
         tools.write_file(ctx, "f.txt", "x")
 
 
+def test_write_file_asks_for_confirmation_before_checking_target_is_a_directory(make_ctx, tmp_path):
+    """Regression: confirm() used to run after the is_dir() check, so a
+    write targeting an existing directory revealed that fact (via the
+    error message) before the user had any chance to approve or decline
+    the action at all."""
+    (tmp_path / "adir").mkdir()
+    calls = []
+
+    def confirm(action, detail):
+        calls.append((action, detail))
+        return False  # decline, so a bug that skips confirm entirely would still raise
+
+    ctx = make_ctx(confirm=confirm)
+
+    with pytest.raises(ModelRetry):
+        tools.write_file(ctx, "adir", "hi")
+
+    assert calls == [("write_file", "write 2 chars to adir")]
+
+
 def test_write_file_raises_retry_when_ancestor_is_a_file(make_ctx, tmp_path):
     ctx = make_ctx()
     (tmp_path / "foo").write_text("I'm a file, not a directory")
@@ -123,6 +143,17 @@ def test_search_files_finds_match(make_ctx):
     out = tools.search_files(ctx, r"def foo")
     assert "a.py:1:def foo():" in out
     assert "b.py" not in out
+
+
+def test_search_files_multiple_matches_have_correct_line_numbers_and_no_trailing_newline(make_ctx):
+    """Regression target for switching from text.splitlines() (loads the
+    whole file into memory at once) to streaming line-by-line from the
+    open file object -- line numbering and the lack of a trailing
+    newline on each match must stay exactly the same."""
+    ctx = make_ctx()
+    tools.write_file(ctx, "a.py", "one\nfoo here\nthree\nfoo again\n")
+    out = tools.search_files(ctx, "foo")
+    assert out == "a.py:2:foo here\na.py:4:foo again"
 
 
 def test_search_files_no_matches(make_ctx):
