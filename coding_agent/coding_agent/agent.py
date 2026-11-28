@@ -125,3 +125,18 @@ def build_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[Ag
     for tool in ALL_TOOLS:
         agent.tool(tool, prepare=_skill_tool_gate)
     return agent
+
+
+def build_summarizer_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[AgentDeps, str]:
+    """A tool-free agent sharing the same model as build_agent(), for
+    cli.py's context-compaction summarization call.
+
+    Deliberately has no tools registered at all, rather than relying on a
+    prose "do not call any tools" instruction to the full agent: a model
+    -- especially a small local one -- can and does ignore that, and a
+    tool call made during what's supposed to be a plain summarization
+    step would have real, unintended side effects (writing a file, running
+    a shell command, ...). No tools registered means there is nothing for
+    it to call, which a prompt instruction alone can't guarantee.
+    """
+    return Agent(model, deps_type=AgentDeps)

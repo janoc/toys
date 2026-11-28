@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -192,13 +194,34 @@ def test_run_shell_declined_raises_retry(make_ctx):
         tools.run_shell(ctx, "echo hi")
 
 
+@pytest.mark.skipif(not hasattr(os, "killpg"), reason="process groups are POSIX-only")
+def test_run_shell_timeout_kills_backgrounded_grandchildren_too(make_ctx, tmp_path):
+    """Regression: the original subprocess.run(..., timeout=...) handling
+    (and a naive single-process .kill()) only killed the immediate shell
+    process. A command that backgrounds a job survives that -- the
+    grandchild keeps running after the timeout fires. This only exercises
+    the unsandboxed path (sandbox=False): bubblewrap's own --unshare-pid +
+    --die-with-parent already makes this moot on the sandboxed path."""
+    ctx = make_ctx(sandbox=False)
+    marker = tmp_path / "grandchild-ran"
+    # Backgrounds a job that would create `marker` *after* our timeout
+    # fires, then the foreground command itself hangs well past it too.
+    command = f"(sleep 2 && touch {marker}) & sleep 10"
+
+    out = tools.run_shell(ctx, command, timeout=0.5)
+
+    assert "timed out" in out
+    time.sleep(3)  # generously past when the backgrounded job would have run
+    assert not marker.exists()
+
+
 def test_run_shell_exec_failure_raises_retry(make_ctx, monkeypatch):
     ctx = make_ctx()
 
     def _boom(*args, **kwargs):
         raise OSError("exec failed")
 
-    monkeypatch.setattr(tools.subprocess, "run", _boom)
+    monkeypatch.setattr(tools.subprocess, "Popen", _boom)
 
     with pytest.raises(ModelRetry):
         tools.run_shell(ctx, "echo hi")
@@ -314,6 +337,40 @@ def test_use_skill_notes_allowed_tools_restriction(make_ctx, tmp_path):
 
     assert "read_file" in out
     assert "list_dir" in out
+    assert ctx.deps.active_skill.allowed_tools == ("read_file", "list_dir")
+
+
+def test_use_skill_falls_back_to_unrestricted_when_allowed_tools_match_nothing(make_ctx, tmp_path):
+    """Regression: a real Claude Code skill declaring allowed-tools in its
+    own tool names ("Read", "Grep", "Bash") matches none of this agent's
+    tool names, so enforcing it as written would exclude every working
+    tool, not just narrow the choice among them -- a full lockout with no
+    way to recover short of activating a different skill. This must fall
+    back to unrestricted instead."""
+    skill = Skill(
+        name="claude-code-skill", description="d", path=tmp_path, body="Body.",
+        allowed_tools=("Read", "Grep", "Bash"),
+    )
+    ctx = make_ctx(skills=[skill])
+
+    out = tools.use_skill(ctx, "claude-code-skill")
+
+    assert ctx.deps.active_skill.allowed_tools is None
+    assert "Read" in out and "Grep" in out and "Bash" in out  # named in the note, for visibility
+
+
+def test_use_skill_keeps_restriction_when_at_least_one_allowed_tool_matches(make_ctx, tmp_path):
+    """A partial match (some real tool names, some not) is a deliberate
+    narrowing, not a lockout -- the restriction should still apply."""
+    skill = Skill(
+        name="mixed", description="d", path=tmp_path, body="Body.",
+        allowed_tools=("read_file", "Bash"),
+    )
+    ctx = make_ctx(skills=[skill])
+
+    tools.use_skill(ctx, "mixed")
+
+    assert ctx.deps.active_skill.allowed_tools == ("read_file", "Bash")
 
 
 def test_use_skill_unknown_name_raises_retry_listing_available(make_ctx, tmp_path):

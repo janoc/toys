@@ -137,3 +137,46 @@ def test_discover_skills_does_not_recurse_past_one_namespace_level(tmp_path):
     _write_skill(tmp_path / "ns1" / "ns2", "deep-skill", "name: deep-skill\ndescription: d\n")
 
     assert discover_skills(tmp_path) == []
+
+
+def test_discover_skills_handles_unreadable_top_level_directory(tmp_path, monkeypatch, capsys):
+    """Regression: skills_dir.iterdir() raising (e.g. PermissionError on a
+    directory without read access) used to crash startup entirely, unlike
+    the careful per-SKILL.md handling around it (a bad SKILL.md is skipped
+    with a warning, not fatal)."""
+    _write_skill(tmp_path, "fine", "name: fine\ndescription: d\n")
+
+    real_iterdir = Path.iterdir
+
+    def _iterdir(self):
+        if self == tmp_path:
+            raise PermissionError("Permission denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _iterdir)
+
+    assert discover_skills(tmp_path) == []
+    assert "Permission denied" in capsys.readouterr().err
+
+
+def test_discover_skills_skips_unreadable_namespace_directory_and_continues(tmp_path, monkeypatch, capsys):
+    """One unreadable namespace directory must not prevent discovering
+    skills found elsewhere in the same scan."""
+    _write_skill(tmp_path, "top-level-skill", "name: top-level-skill\ndescription: d\n")
+    restricted = tmp_path / "restricted-namespace"
+    restricted.mkdir()
+    (restricted / "placeholder").mkdir()  # makes `restricted` look like a namespace, not a skill
+
+    real_iterdir = Path.iterdir
+
+    def _iterdir(self):
+        if self == restricted:
+            raise PermissionError("Permission denied")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _iterdir)
+
+    skills = discover_skills(tmp_path)
+
+    assert [s.name for s in skills] == ["top-level-skill"]
+    assert "restricted-namespace" in capsys.readouterr().err

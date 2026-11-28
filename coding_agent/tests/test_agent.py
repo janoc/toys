@@ -186,6 +186,50 @@ def test_agent_allowed_tools_restricts_available_tools(tmp_path):
     assert "use_skill" in offered_after  # always-available meta-tool
 
 
+def test_agent_skill_with_unrecognized_allowed_tools_does_not_lock_out_every_tool(tmp_path):
+    """Regression: a skill authored for Claude Code's own built-in tools
+    ("Read", "Grep", "Bash") rather than this project's equivalents used
+    to match none of this agent's tool names, so the allowed-tools gate
+    excluded every real tool, not just narrow the choice among them --
+    leaving only the always-available skill meta-tools, with no way to
+    recover short of activating a different skill."""
+    skill_dir = tmp_path / "skill-src"
+    skill_dir.mkdir()
+    skill = Skill(
+        name="claude-code-skill",
+        description="A skill written for Claude Code's own tool names.",
+        path=skill_dir,
+        body="Read and edit files.",
+        allowed_tools=("Read", "Grep", "Bash"),
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+
+    def fn(messages, info):
+        tool_names = {t.name for t in info.function_tools}
+        if "use_skill" in tool_names and not any(
+            p.part_kind == "tool-return" and p.tool_name == "use_skill"
+            for m in messages
+            for p in m.parts
+        ):
+            return ModelResponse(
+                parts=[ToolCallPart(tool_name="use_skill", args={"name": "claude-code-skill"})]
+            )
+        return ModelResponse(parts=[TextPart(content=",".join(sorted(tool_names)))])
+
+    from pydantic_ai.models.function import FunctionModel
+
+    agent = build_agent(model=FunctionModel(fn))
+    deps = AgentDeps(working_dir=work, skills=[skill])
+
+    result = agent.run_sync("use the claude-code-skill, then list your tools", deps=deps)
+
+    offered_after = result.output.split(",")
+    assert "read_file" in offered_after
+    assert "write_file" in offered_after
+    assert "run_shell" in offered_after
+
+
 def test_agent_conversation_can_be_resumed_from_history(tmp_path):
     first_steps = [ModelResponse(parts=[TextPart(content="Sure, what file?")])]
     agent = build_agent(model=scripted_model(first_steps))
