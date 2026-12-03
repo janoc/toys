@@ -48,6 +48,40 @@ def test_available_skills_are_listed_in_the_system_prompt(tmp_path):
     assert "How to greet someone." in seen_system_text
 
 
+def test_exactly_one_system_prompt_part_is_sent(tmp_path):
+    """Regression: registering the static system prompt and the dynamic
+    skills list as two separate pydantic-ai system_prompt sources made
+    each render as its own separate "system"-role message on the wire
+    (OpenAIChatModel sends one per SystemPromptPart, not merged) -- which
+    broke for real against a model whose chat template strictly requires
+    exactly one system message, at the very start ("System message must
+    be at the beginning"). A model with a more permissive template (e.g.
+    Qwen2.5) tolerated the extra message fine, which is how this went
+    unnoticed until tested against a stricter one. Must stay exactly one
+    SystemPromptPart, with or without any skills configured."""
+    skill = Skill(name="greet-user", description="How to greet someone.", path=tmp_path, body="Say hi.")
+    seen_system_part_counts = []
+
+    def fn(messages, info):
+        seen_system_part_counts.append(
+            sum(
+                1
+                for message in messages
+                for part in message.parts
+                if isinstance(part, SystemPromptPart)
+            )
+        )
+        return ModelResponse(parts=[TextPart(content="ok")])
+
+    agent_with_skills = build_agent(model=pydantic_ai.models.function.FunctionModel(fn))
+    agent_with_skills.run_sync("hello", deps=AgentDeps(working_dir=tmp_path, skills=[skill]))
+
+    agent_without_skills = build_agent(model=pydantic_ai.models.function.FunctionModel(fn))
+    agent_without_skills.run_sync("hello", deps=AgentDeps(working_dir=tmp_path))
+
+    assert seen_system_part_counts == [1, 1]
+
+
 def scripted_model(steps):
     """Returns a FunctionModel that yields `steps` in order, one per model call."""
     from pydantic_ai.models.function import FunctionModel
