@@ -110,6 +110,100 @@ def test_main_reports_runtime_error_from_build_step(monkeypatch, capsys):
     assert "cmake" in capsys.readouterr().err
 
 
+def test_main_uses_the_model_specs_own_llama_cpp_build_and_defaults(monkeypatch):
+    """Regression target: a model needing a different llama.cpp fork/tag
+    and its own default context size/extra server flags (e.g. bonsai-2.5-27b)
+    must actually get them, not the generic Qwen-oriented defaults."""
+    from coding_agent.download_model import ModelSpec
+
+    fake_spec = ModelSpec(
+        repo="fake/repo",
+        filename="fake-model.gguf",
+        llama_cpp_repo_url="https://example.invalid/fork.git",
+        llama_cpp_tag="fork-tag-1",
+        llama_cpp_vendor_dir="/fake/vendor/fork",
+        extra_server_args=("--temp", "1.0", "--min-p", "0"),
+        default_ctx_size=16384,
+    )
+    monkeypatch.setitem(quickstart.KNOWN_MODELS, "fake-model", fake_spec)
+
+    build_calls = {}
+    popen_calls = {}
+
+    def fake_ensure_llama_server(**kwargs):
+        build_calls.update(kwargs)
+        return "/fake/llama-server"
+
+    def fake_download(repo, filename, **kwargs):
+        return "/fake/model.gguf"
+
+    def fake_popen(argv, **kwargs):
+        popen_calls["argv"] = argv
+
+        class _Proc:
+            def poll(self):
+                return 0
+
+        return _Proc()
+
+    monkeypatch.setattr(quickstart, "ensure_llama_server", fake_ensure_llama_server)
+    monkeypatch.setattr(quickstart, "download", fake_download)
+    monkeypatch.setattr(quickstart.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(quickstart, "_wait_until_ready", lambda *a, **k: True)
+    monkeypatch.setattr(quickstart, "read_gguf_context_length", lambda path: None)
+    monkeypatch.setattr(quickstart.cli, "main", lambda argv: 0)
+
+    exit_code = quickstart.main(["--model-alias", "fake-model"])
+
+    assert exit_code == 0
+    assert build_calls["repo_url"] == "https://example.invalid/fork.git"
+    assert build_calls["tag"] == "fork-tag-1"
+    assert build_calls["vendor_dir"] == "/fake/vendor/fork"
+    assert "--ctx-size" in popen_calls["argv"]
+    assert popen_calls["argv"][popen_calls["argv"].index("--ctx-size") + 1] == "16384"
+    assert "--temp" in popen_calls["argv"] and "--min-p" in popen_calls["argv"]
+
+
+def test_main_explicit_tag_and_ctx_size_override_the_models_own_defaults(monkeypatch):
+    from coding_agent.download_model import ModelSpec
+
+    fake_spec = ModelSpec(
+        repo="fake/repo", filename="fake-model.gguf", default_ctx_size=16384,
+    )
+    monkeypatch.setitem(quickstart.KNOWN_MODELS, "fake-model", fake_spec)
+
+    build_calls = {}
+    popen_calls = {}
+
+    monkeypatch.setattr(
+        quickstart, "ensure_llama_server",
+        lambda **kwargs: build_calls.update(kwargs) or "/fake/llama-server",
+    )
+    monkeypatch.setattr(quickstart, "download", lambda repo, filename, **kwargs: "/fake/model.gguf")
+
+    def fake_popen(argv, **kwargs):
+        popen_calls["argv"] = argv
+
+        class _Proc:
+            def poll(self):
+                return 0
+
+        return _Proc()
+
+    monkeypatch.setattr(quickstart.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(quickstart, "_wait_until_ready", lambda *a, **k: True)
+    monkeypatch.setattr(quickstart, "read_gguf_context_length", lambda path: None)
+    monkeypatch.setattr(quickstart.cli, "main", lambda argv: 0)
+
+    exit_code = quickstart.main(
+        ["--model-alias", "fake-model", "--tag", "explicit-tag", "--ctx-size", "4096"]
+    )
+
+    assert exit_code == 0
+    assert build_calls["tag"] == "explicit-tag"
+    assert popen_calls["argv"][popen_calls["argv"].index("--ctx-size") + 1] == "4096"
+
+
 def test_rope_scaling_args_empty_when_model_already_covers_ctx_size(monkeypatch):
     monkeypatch.setattr(quickstart, "read_gguf_context_length", lambda path: 131072)
 

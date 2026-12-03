@@ -168,6 +168,56 @@ shows up as plain text in the final answer instead of a tool invocation):
   a server actually returns with `curl http://127.0.0.1:PORT/props` — look
   at `default_generation_settings.params.chat_format`; `"Content-only"`
   means tool calls won't be parsed no matter what you send it.
+- Some chat templates are strict about there being exactly one `system`
+  message, at the very start of the conversation, and reject a server
+  request outright (`Jinja Exception: System message must be at the
+  beginning`) if there's a second one anywhere else -- which is what you
+  get if you register more than one `system_prompt` source with
+  pydantic-ai's `Agent` (each becomes its own separate message; see
+  `agent.py`'s `_full_system_prompt`, which merges them into one for
+  exactly this reason). Qwen2.5's own template tolerates a second one
+  fine, which is how this went unnoticed until testing against a model
+  with a stricter template (see "Other local models" below). A `--session`
+  saved from before this fix still has the old two-message shape baked
+  into its history; start a fresh one with `--new` rather than resuming it
+  against a model with a strict template.
+
+#### Other local models (ternary/BitNet-style quantization)
+
+Not every local model's own GGUF works with the official llama.cpp build
+above. `uv run coding-agent-quickstart --model-alias bonsai-2.5-27b` runs
+[PrismML's Ternary Bonsai 2.5
+27B](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) -- a 27B
+model at ~1.76 bits/weight (~5.9GB), using a genuinely different weight
+format (`PTQ1_0`) than a standard GGUF k-quant. The model card's own words:
+stock llama.cpp "rejects \[PTQ1_0/PQ2_0\] as unknown types" -- it needs
+[PrismML's own ternary-kernel llama.cpp
+fork](https://github.com/PrismML-Eng/llama.cpp), pinned in
+`download_model.py`'s `ModelSpec` to the exact release this project
+verified end-to-end against (build, server start, a real tool-calling
+turn), same reasoning as pinning the official repo's own tag above.
+`coding-agent-quickstart` builds the right llama.cpp for whichever
+`--model-alias` you pick automatically, into its own `vendor/` directory
+(never the official build's) -- see `ModelSpec`'s `llama_cpp_repo_url`/
+`llama_cpp_tag`/`llama_cpp_vendor_dir`/`llama_cpp_cmake_args` fields if you
+want to add another model needing a non-default build. Sampling
+parameters and a conservative default context size (16k, not this
+project's usual 128k default -- a 27B model is a meaningfully bigger
+resource footprint) come from the model card and the fork's own reference
+launch script
+([PrismML-Eng/bonsai-demo](https://github.com/PrismML-Eng/bonsai-demo)),
+not guessed.
+
+One real build issue surfaced getting this working: the fork's default
+(`LLAMA_USE_PREBUILT_UI=ON`) downloads and hash-verifies a prebuilt web UI
+bundle this project never uses anyway (the OpenAI-compatible API this
+agent talks to doesn't need it); at the pinned tag that verification
+failed with an asset/manifest mismatch unrelated to anything this project
+controls, and that alone made the `llama-server` build fail outright.
+Fixed by passing `-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF`
+(`ModelSpec.llama_cpp_cmake_args`, passed through to
+`coding-agent-setup-llama-cpp --cmake-arg` if you want to build this fork
+by hand instead of through quickstart).
 
 Flags:
 

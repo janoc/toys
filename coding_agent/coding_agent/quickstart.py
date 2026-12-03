@@ -28,7 +28,7 @@ from .download_model import KNOWN_MODELS, download
 from .gguf_meta import read_gguf_context_length
 from .setup_llama_cpp import DEFAULT_TAG, ensure_llama_server
 
-DEFAULT_MODEL_ALIAS = "qwen2.5-coder-3b"
+DEFAULT_MODEL_ALIAS = "qwen2.5-coder-3b-q8"  # q8_0 -- see KNOWN_MODELS' comment
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8081
 DEFAULT_CTX_SIZE = 131072  # 128k -- see _rope_scaling_args() for how models
@@ -121,29 +121,41 @@ def main(argv: list[str] | None = None) -> int:
         choices=sorted(KNOWN_MODELS),
         help=f"Which known model to download if needed (default: {DEFAULT_MODEL_ALIAS}).",
     )
-    parser.add_argument("--tag", default=DEFAULT_TAG, help="llama.cpp tag to build (see coding-agent-setup-llama-cpp).")
+    parser.add_argument(
+        "--tag", default=None,
+        help="llama.cpp tag to build (default: whatever --model-alias needs; "
+        "see coding-agent-setup-llama-cpp).",
+    )
     parser.add_argument("--jobs", "-j", type=int, default=None, help="Parallel build jobs (default: all CPUs).")
     parser.add_argument("--host", default=DEFAULT_HOST, help="Host for the local llama-server (default: %(default)s).")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="Port for the local llama-server (default: %(default)s).")
     parser.add_argument(
         "--ctx-size",
         type=int,
-        default=DEFAULT_CTX_SIZE,
+        default=None,
         help=f"llama-server --ctx-size, extended with YaRN rope scaling if the model's own "
-        f"trained context is smaller (default: {DEFAULT_CTX_SIZE}, i.e. 128k -- costs several "
-        "GB of RAM for the KV cache; pass a smaller value on a memory-constrained machine).",
+        f"trained context is smaller (default: whatever --model-alias needs, "
+        f"normally {DEFAULT_CTX_SIZE} i.e. 128k -- costs several GB of RAM for the KV "
+        "cache; pass a smaller value on a memory-constrained machine).",
     )
     args, passthrough = parser.parse_known_args(argv)
     if passthrough and passthrough[0] == "--":
         passthrough = passthrough[1:]
 
+    spec = KNOWN_MODELS[args.model_alias]
+    tag = args.tag if args.tag is not None else spec.llama_cpp_tag
+    ctx_size = args.ctx_size if args.ctx_size is not None else (spec.default_ctx_size or DEFAULT_CTX_SIZE)
+
     try:
         print("==> Building llama.cpp's llama-server (skipped if already built)...")
-        binary = ensure_llama_server(tag=args.tag, jobs=args.jobs)
+        binary = ensure_llama_server(
+            tag=tag, jobs=args.jobs,
+            repo_url=spec.llama_cpp_repo_url, vendor_dir=spec.llama_cpp_vendor_dir,
+            extra_cmake_args=spec.llama_cpp_cmake_args,
+        )
 
         print(f"\n==> Downloading {args.model_alias} (skipped if already downloaded)...")
-        repo, filename = KNOWN_MODELS[args.model_alias]
-        model_path = download(repo, filename)
+        model_path = download(spec.repo, spec.filename)
     except (RuntimeError, urllib.error.URLError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -155,8 +167,9 @@ def main(argv: list[str] | None = None) -> int:
     server = subprocess.Popen(
         [
             str(binary), "--model", str(model_path), "--jinja",
-            "--ctx-size", str(args.ctx_size), "--host", args.host, "--port", str(args.port),
-            *_rope_scaling_args(model_path, args.ctx_size),
+            "--ctx-size", str(ctx_size), "--host", args.host, "--port", str(args.port),
+            *_rope_scaling_args(model_path, ctx_size),
+            *spec.extra_server_args,
         ],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -174,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     base_url = f"http://{args.host}:{args.port}/v1"
     cli_argv = [
         "--model", str(model_path), "--base-url", base_url,
-        "--max-context-tokens", str(args.ctx_size), *passthrough,
+        "--max-context-tokens", str(ctx_size), *passthrough,
     ]
     try:
         return cli.main(cli_argv)

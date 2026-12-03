@@ -115,13 +115,30 @@ def _skills_system_prompt(ctx: RunContext[AgentDeps]) -> str:
     return f"Available skills:\n{lines}"
 
 
+def _full_system_prompt(ctx: RunContext[AgentDeps]) -> str:
+    """The whole system prompt as a single string -- combining the static
+    SYSTEM_PROMPT with the dynamic skills list here, in one function,
+    rather than registering them as two separate system_prompt sources.
+
+    pydantic-ai sends each registered system_prompt source as its own
+    separate "system"-role message rather than merging them into one (see
+    OpenAIChatModel._map_user_message); some chat templates tolerate that
+    fine, but others are strict about exactly one system message at the
+    very start of the conversation and reject a second one outright (this
+    broke for real against PrismML's Bonsai 2.5: "System message must be
+    at the beginning"). Emitting one combined SystemPromptPart avoids
+    depending on how permissive any given model's template happens to be.
+    """
+    skills_prompt = _skills_system_prompt(ctx)
+    return f"{SYSTEM_PROMPT}\n\n{skills_prompt}" if skills_prompt else SYSTEM_PROMPT
+
+
 def build_agent(model: str | KnownModelName | Model = DEFAULT_MODEL) -> Agent[AgentDeps, str]:
     agent: Agent[AgentDeps, str] = Agent(
         model,
         deps_type=AgentDeps,
-        system_prompt=SYSTEM_PROMPT,
     )
-    agent.system_prompt(_skills_system_prompt)
+    agent.system_prompt(_full_system_prompt)
     for tool in ALL_TOOLS:
         agent.tool(tool, prepare=_skill_tool_gate)
     return agent

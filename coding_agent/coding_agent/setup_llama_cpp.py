@@ -37,47 +37,70 @@ def run(cmd: list[str]) -> None:
     subprocess.run(cmd, check=True)
 
 
-def ensure_llama_server(tag: str = DEFAULT_TAG, jobs: int | None = None) -> Path:
+def ensure_llama_server(
+    tag: str = DEFAULT_TAG,
+    jobs: int | None = None,
+    *,
+    repo_url: str = REPO_URL,
+    vendor_dir: Path = VENDOR_DIR,
+    extra_cmake_args: tuple[str, ...] = (),
+) -> Path:
     """Build llama-server if it isn't already, and return its path.
 
-    A no-op (just returns the existing path) if LLAMA_SERVER_BINARY already
-    exists -- remove VENDOR_DIR first to rebuild against a different `tag`.
-    Raises RuntimeError, with a message meant to be shown to a human as-is,
-    on a missing tool or a clone/build failure.
+    `repo_url`/`vendor_dir` default to the official project/location this
+    module otherwise always uses; pass both together to build a different
+    fork (e.g. one a specific model needs -- see download_model.py's
+    ModelSpec) into its own separate directory, never the default one, so
+    it can't be confused with or clobber the official build.
+
+    `extra_cmake_args` are appended to the configure step, for a fork that
+    needs flags the official build doesn't -- e.g. the PrismML fork's
+    `-DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF`, verified needed
+    because its default (downloading and verifying a prebuilt web UI
+    bundle this project never uses anyway) failed here with an asset
+    hash/manifest mismatch unrelated to anything this project controls.
+
+    A no-op (just returns the existing path) if that vendor_dir's
+    llama-server already exists -- remove vendor_dir first to rebuild
+    against a different `tag`. Raises RuntimeError, with a message meant
+    to be shown to a human as-is, on a missing tool or a clone/build
+    failure.
     """
-    if LLAMA_SERVER_BINARY.exists():
-        return LLAMA_SERVER_BINARY
+    binary = vendor_dir / "build" / "bin" / "llama-server"
+    if binary.exists():
+        return binary
 
     for tool in ("git", "cmake"):
         if shutil.which(tool) is None:
             raise RuntimeError(f"'{tool}' not found on PATH; install it and re-run.")
 
-    if VENDOR_DIR.exists():
-        print(f"{VENDOR_DIR} already exists; building from its current checkout (not re-cloning).")
+    if vendor_dir.exists():
+        print(f"{vendor_dir} already exists; building from its current checkout (not re-cloning).")
     else:
-        VENDOR_DIR.parent.mkdir(parents=True, exist_ok=True)
+        vendor_dir.parent.mkdir(parents=True, exist_ok=True)
         try:
-            run(["git", "clone", "--depth", "1", "--branch", tag, REPO_URL, str(VENDOR_DIR)])
+            run(["git", "clone", "--depth", "1", "--branch", tag, repo_url, str(vendor_dir)])
         except subprocess.CalledProcessError as exc:
             raise RuntimeError(f"clone failed (bad --tag '{tag}'?)") from exc
 
-    build_dir = VENDOR_DIR / "build"
+    build_dir = vendor_dir / "build"
     jobs = jobs or os.cpu_count() or 1
     try:
         run(
             [
-                "cmake", "-B", str(build_dir), "-S", str(VENDOR_DIR),
+                "cmake", "-B", str(build_dir), "-S", str(vendor_dir),
                 "-DCMAKE_BUILD_TYPE=Release",
                 "-DLLAMA_CURL=OFF",  # avoids a libcurl-dev dependency most systems don't have
+                *extra_cmake_args,
             ]
         )
         run(["cmake", "--build", str(build_dir), "--target", "llama-server", "-j", str(jobs)])
     except subprocess.CalledProcessError as exc:
         raise RuntimeError("build failed; see output above") from exc
 
-    if not LLAMA_SERVER_BINARY.exists():
+    if not binary.exists():
         raise RuntimeError("build finished but llama-server wasn't produced where expected")
-    return LLAMA_SERVER_BINARY
+    return binary
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -91,19 +114,48 @@ def main(argv: list[str] | None = None) -> int:
         "this project verified to tool-call correctly with Qwen2.5-Coder GGUFs; "
         "'main' or another tag is untested here).",
     )
+    parser.add_argument(
+        "--repo-url",
+        default=REPO_URL,
+        help=f"git repo to build (default: {REPO_URL}). A model needing a different "
+        "fork (see download_model.py's ModelSpec) names its own repo/tag -- pass "
+        "both here together with --vendor-dir, never just one.",
+    )
+    parser.add_argument(
+        "--vendor-dir",
+        default=None,
+        help=f"Where to clone/build it (default: {VENDOR_DIR} for the default --repo-url; "
+        "required, and should be a fork-specific directory, when --repo-url is not "
+        "the default -- building a different fork into the same directory as the "
+        "official one corrupts that checkout).",
+    )
+    parser.add_argument(
+        "--cmake-arg",
+        action="append",
+        default=[],
+        dest="cmake_args",
+        help="Extra -D flag for the configure step (repeatable) -- a fork may need one "
+        "the official build doesn't (see download_model.py's ModelSpec).",
+    )
     parser.add_argument("--jobs", "-j", type=int, default=None, help="Parallel build jobs (default: all CPUs)")
     args = parser.parse_args(argv)
+    vendor_dir = Path(args.vendor_dir) if args.vendor_dir else VENDOR_DIR
+    if args.repo_url != REPO_URL and args.vendor_dir is None:
+        parser.error("--repo-url requires --vendor-dir too (a fork needs its own build directory)")
 
-    already_built = LLAMA_SERVER_BINARY.exists()
+    already_built = (vendor_dir / "build" / "bin" / "llama-server").exists()
     try:
-        binary = ensure_llama_server(tag=args.tag, jobs=args.jobs)
+        binary = ensure_llama_server(
+            tag=args.tag, jobs=args.jobs, repo_url=args.repo_url, vendor_dir=vendor_dir,
+            extra_cmake_args=tuple(args.cmake_args),
+        )
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
     if already_built:
         print(f"Already built: {binary}")
-        print(f"For a different --tag, remove {VENDOR_DIR} first and re-run.")
+        print(f"For a different --tag, remove {vendor_dir} first and re-run.")
         return 0
 
     print(
